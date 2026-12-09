@@ -8,8 +8,8 @@
 The
 [S3 Metadata tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/metadata-tables-overview.html)
 provide a journal of changes, about 5 minutes behind, and a live inventory of current state, about
-an hour behind. The v1 filemanager ingests S3 events into its own database and keeps past states as well as current
-ones. The warehouse already keeps history.
+an hour behind. The v1 filemanager ingests S3 events into its own database and keeps past states as
+well as current ones. The warehouse already keeps history.
 
 ## Decision
 

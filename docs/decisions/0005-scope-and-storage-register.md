@@ -6,9 +6,9 @@
 ## Context
 
 The buckets OrcaBus manages are listed in shared configuration, with bucket lists in
-platform-cdk-constructs. The v1 filemanager indexes these, and services reuse the definitions. This already acts as a
-register, but it can only be read by code that imports it. Otherwise, whether a location is in platform scope is
-checked service by service.
+platform-cdk-constructs. The v1 filemanager indexes these, and services reuse the definitions. This
+already acts as a register, but it can only be read by code that imports it. Otherwise, whether a
+location is in platform scope is checked service by service.
 
 ## Decision
 
@@ -21,4 +21,3 @@ checked service by service.
   shared configuration or their own access setup.
 - Whether any signed-in caller can list every bucket is still open.
 - Where user access is handled within the platform is an open question.
-
