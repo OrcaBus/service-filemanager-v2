@@ -4,7 +4,8 @@
 was made, and what it changes. Each file in this folder is one ADR.
 
 Use [0000-template.md](0000-template.md). Accepted ADRs are not edited; supersede them with a new
-one and update the old one's status to point to it.
+one and update the old one's status to point to it. Proposed ADRs can change until they are accepted
+or rejected.
 
 ## When to write an ADR
 
@@ -32,14 +33,12 @@ style.
 
 ## Index
 
-Status values: Proposed, Accepted, Superseded by NNNN.
+Status values: Proposed, Accepted, Rejected, Superseded by NNNN.
 
 | #    | Decision                                                                                              | Status   |
 | ---- | ----------------------------------------------------------------------------------------------------- | -------- |
-| 0001 | [Record architecture decisions](0001-record-architecture-decisions.md)                                | Accepted |
-| 0002 | [A core service plus separately deployed extensions](0002-core-plus-extensions.md)                    | Accepted |
-| 0003 | [The S3 Metadata tables, cached in a rebuildable database](0003-s3-metadata-tables.md)                | Accepted |
-| 0004 | [Current state only; history stays in the warehouse](0004-current-state-only.md)                      | Accepted |
-| 0005 | [Annotations are owned centrally](0005-central-annotations.md)                                        | Accepted |
-| 0006 | [Identity comes from the object, not a tag](0006-identity-from-the-object.md)                         | Accepted |
-| 0007 | [The filemanager lists the storage locations OrcaBus knows about](0007-scope-and-storage-register.md) | Accepted |
+| 0001 | [A core service plus extensions](0001-core-plus-extensions.md)                                        | Accepted |
+| 0002 | [The core holds current state from the S3 Metadata tables](0002-s3-metadata-tables.md)                | Accepted |
+| 0003 | [Annotations are owned centrally](0003-central-annotations.md)                                        | Accepted |
+| 0004 | [Identity comes from the object](0004-identity-from-the-object.md) | Proposed |
+| 0005 | [The filemanager lists the storage locations OrcaBus knows about](0005-scope-and-storage-register.md) | Accepted |
