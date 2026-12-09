@@ -5,15 +5,16 @@
 
 ## Context
 
-It may be possible to take the `portalRunId` out of the filemanager and leave the workflow manager to say
-which files belong to a run. But a run's `outputUri` could go stale once its data is archived or moved,
-data restored from archive isn't in the workflow manager, and services that populate drafts currently find
-previous outputs through the filemanager. Services could also disagree on IDs such as library
-ID, which means a central owner might be the best choice.
+It may be possible to take the `portalRunId` out of the filemanager and leave the workflow manager
+to say which files belong to a run. But a run's `outputUri` could go stale once its data is archived
+or moved, data restored from archive isn't in the workflow manager, and services that populate
+drafts currently find previous outputs through the filemanager. Services could also disagree on IDs
+such as library ID, which means a central owner might be the best choice.
 
 ## Decision
 
-The filemanager owns annotations centrally, starting with `portalRunId`, and extending to other stable IDs.
+The filemanager owns annotations centrally, starting with `portalRunId`, and extending to other
+stable IDs.
 
 ## Consequences
 

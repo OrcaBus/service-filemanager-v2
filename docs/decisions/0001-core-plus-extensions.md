@@ -5,13 +5,14 @@
 
 ## Context
 
-The v1 filemanager indexes S3, serves queries, presigns, tags objects with an `ingest_id`, stores attributes and
-feeds the warehouse, in one service. Most consumers use only a part of it.
+The v1 filemanager indexes S3, serves queries, presigns, tags objects with an `ingest_id`, stores
+attributes and feeds the warehouse, in one service. Most consumers use only a part of it.
 
 ## Decision
 
-The v2 filemanager is a small core service plus extensions, each possibly with its own repository and deployment.
-The core ingests S3 metadata, holds current state, serves a Query API and feeds the warehouse.
+The v2 filemanager is a small core service plus extensions, each possibly with its own repository
+and deployment. The core ingests S3 metadata, holds current state, serves a Query API and feeds the
+warehouse.
 
 ## Consequences
 

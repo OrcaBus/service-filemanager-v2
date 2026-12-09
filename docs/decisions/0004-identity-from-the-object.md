@@ -5,15 +5,15 @@
 
 ## Context
 
-The v1 filemanager tags every object with an `ingest_id` after upload. The fastq services use it to follow read sets
-as they move, and services re-tag copies that have lost it
-(see [v1 usage](../v1-usage-audit.md#read-set-identity)).
+The v1 filemanager tags every object with an `ingest_id` after upload. The fastq services use it to
+follow read sets as they move, and services re-tag copies that have lost it (see
+[v1 usage](../v1-usage-audit.md#read-set-identity)).
 
 ## Decision
 
-A file's identity comes from the object itself, not from a tag written after upload. The v2 filemanager's data
-model includes the full-object checksum. Finding copies of a file is the
-Identity extension's job.
+A file's identity comes from the object itself, not from a tag written after upload. The v2
+filemanager's data model includes the full-object checksum. Finding copies of a file is the Identity
+extension's job.
 
 ## Consequences
 
