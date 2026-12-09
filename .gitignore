@@ -1,0 +1,8 @@
+# IDEs and OS
+.idea/
+.vscode/
+.DS_Store
+
+# draw.io backups
+*.drawio.bkp
+.$*.drawio*
