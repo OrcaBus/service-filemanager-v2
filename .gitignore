@@ -6,3 +6,6 @@
 # draw.io backups
 *.drawio.bkp
 .$*.drawio*
+
+# Rust
+app/target*

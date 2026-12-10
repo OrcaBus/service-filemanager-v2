@@ -52,6 +52,9 @@ gradually.
 
 Checks and formatting run as [pre-commit](https://pre-commit.com/) hooks.
 
+The core is a Rust workspace in [app/](app/README.md). `make check-all` and `make test-all` run what
+CI runs.
+
 [service-filemanager]: https://github.com/OrcaBus/service-filemanager
 [orcahouse]: https://github.com/umccr/orcahouse
 [S3 Metadata tables]:
