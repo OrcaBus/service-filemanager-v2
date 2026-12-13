@@ -9,3 +9,11 @@
 
 # Rust
 app/target*
+
+# Node and CDK
+*.js
+!jest.config.js
+*.d.ts
+node_modules
+.cdk.staging
+cdk.out

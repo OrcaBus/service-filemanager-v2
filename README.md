@@ -52,8 +52,9 @@ gradually.
 
 Checks and formatting run as [pre-commit](https://pre-commit.com/) hooks.
 
-The core is a Rust workspace in [app/](app/README.md). `make check-all` and `make test-all` run what
-CI runs.
+The core is a Rust workspace in [app/](app/README.md). Its deployment is TypeScript CDK in `bin/`
+and `infrastructure/`. Run `make install-all` once, then `make check-all` and `make test-all` run
+what CI runs.
 
 [service-filemanager]: https://github.com/OrcaBus/service-filemanager
 [orcahouse]: https://github.com/umccr/orcahouse

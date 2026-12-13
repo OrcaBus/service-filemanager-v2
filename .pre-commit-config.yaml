@@ -3,8 +3,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-added-large-files
-        exclude: ^docs/diagrams/.*\.drawio\.svg$
+        exclude: ^(pnpm-lock\.yaml|docs/diagrams/.*\.drawio\.svg)$
       - id: check-yaml
+        exclude: ^pnpm-lock\.yaml$ # pnpm 12 writes a multi-document lockfile
       - id: detect-aws-credentials
         args: [--allow-missing-credentials]
       - id: detect-private-key
@@ -18,6 +19,7 @@ repos:
     hooks:
       - id: detect-secrets
         args: ['--baseline', '.secrets.baseline']
+        exclude: ^pnpm-lock\.yaml$
 
   - repo: https://github.com/rbubley/mirrors-prettier
     rev: v3.10.2
