@@ -17,3 +17,14 @@ app/target*
 node_modules
 .cdk.staging
 cdk.out
+app/spike/target
+
+# Synthetic data tooling: raw exports and generated output
+tools/synthetic/*.csv
+tools/synthetic/*.parquet
+tools/synthetic/*.dump
+tools/synthetic/cache/
+tools/synthetic/out/
+
+# Local reference docs, not committed
+nogit/

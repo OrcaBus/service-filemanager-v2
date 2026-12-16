@@ -21,7 +21,8 @@ well as current ones. The warehouse already keeps history.
 ## Consequences
 
 - Questions about the past go to the warehouse.
-- Queried through Athena alone, the core is about an hour behind S3. A database cache of current
-  state, rebuilt from the tables, would make queries faster and can merge the journal with the
-  inventory. Whether and when to add one, and which engine, is decided later.
+- When the Query API reads the inventory table directly, the core is about an hour behind S3. That
+  path stays. Alongside it, a database cache of current state, rebuilt from the tables, would make
+  queries faster and can merge the journal with the inventory. Which query engine reads the tables,
+  and when and on which engine to add the cache, are decided separately.
 - S3 events could keep such a cache fresher than the journal.
