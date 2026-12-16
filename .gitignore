@@ -17,14 +17,17 @@ app/target*
 node_modules
 .cdk.staging
 cdk.out
-app/spike/target
 
-# Synthetic data tooling: raw exports and generated output
+# Python
+__pycache__/
+
+# Synthetic data tooling: raw exports, the profile and generated output
 tools/synthetic/*.csv
 tools/synthetic/*.parquet
 tools/synthetic/*.dump
-tools/synthetic/cache/
-tools/synthetic/out/
+nogit/tools/synthetic/cache/
+nogit/tools/synthetic/profile.json
+nogit/tools/synthetic/out/
 
 # Local reference docs, not committed
 nogit/

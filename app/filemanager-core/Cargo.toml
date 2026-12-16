@@ -1,0 +1,11 @@
+[package]
+name = "filemanager-core"
+description = "The current state of S3, and the Query API over it."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+duckdb = { version = "1.20001.0", features = ["bundled"] }

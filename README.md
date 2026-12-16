@@ -21,7 +21,8 @@ gradually.
 - Holds the **current state of S3 only**. History stays with the warehouse ([orcahouse]).
 - Serves a small Query API: search, list, and filter across buckets and accounts, without the caller
   needing S3 permissions.
-- Keeps a database cache of current state that can be rebuilt from S3 at any time.
+- Answers queries straight from the inventory table. It will also keep a database cache of current
+  state, rebuildable from S3 at any time, as a second, faster path.
 - Feeds the warehouse.
 
 **Extensions**, each has its own deployment and talks to S3 and the core's Query API:
@@ -45,6 +46,7 @@ gradually.
 | Document                                    | What it is                                                                                                      |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | [decisions/](docs/decisions/README.md)      | Architecture decision records.                                                                                  |
+| [plan.md](nogit/docs/plan.md)                    | The order of work for the core MVP.                                                                             |
 | [v1-usage-audit.md](docs/v1-usage-audit.md) | Where v1 is used today.                                                                                         |
 | [diagrams/](docs/diagrams)                  | [`filemanager-architecture.drawio.svg`](docs/diagrams/filemanager-architecture.drawio.svg) is the architecture. |
 

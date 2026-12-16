@@ -5,6 +5,10 @@ The Rust workspace for the v2 filemanager core.
 | Crate                                 | What it is                                                            |
 | ------------------------------------- | --------------------------------------------------------------------- |
 | [filemanager-core](filemanager-core/) | The core library: the current state of S3, and the Query API over it. |
+| [filemanager-api](filemanager-api/)   | Runs the Query API as a Lambda function, or as a local server.        |
+
+The tests compile DuckDB from source, which needs a C++ toolchain and takes several minutes the
+first time.
 
 ## Commands
 

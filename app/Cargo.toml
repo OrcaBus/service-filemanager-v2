@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["filemanager-core", "filemanager-api"]
+
+[workspace.package]
+version = "0.1.0"
+license = "MIT"
+edition = "2024"
