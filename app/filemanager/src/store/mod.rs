@@ -4,17 +4,22 @@ pub(crate) mod duckdb;
 
 use std::future::Future;
 
+use serde::Deserialize;
+
 pub use self::duckdb::{DuckDbConfig, DuckDbStore};
 use crate::{Cursor, Error, Limit, Page, Params, Record};
 
 /// A bucket the filemanager indexes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Bucket {
+    #[serde(rename = "bucket")]
     pub name: String,
     /// The AWS account that owns the bucket and its S3 Metadata tables.
     pub account: String,
     /// Whether the bucket uses Intelligent-Tiering's archive tiers. If it does, `isArchived` is
     /// unknown for its Intelligent-Tiering objects.
+    #[serde(default)]
     pub archive_tiers: bool,
 }
 

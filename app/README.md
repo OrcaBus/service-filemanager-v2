@@ -8,7 +8,7 @@ The Rust workspace for the v2 filemanager core.
 | [filemanager-api](filemanager-api/) | Runs the Query API as a Lambda function, or as a local server.        |
 
 DuckDB is compiled from source, which needs a C++ toolchain and takes several minutes the first
-time.
+time. To run the Query API locally, see [filemanager-api](filemanager-api/README.md).
 
 ## Commands
 

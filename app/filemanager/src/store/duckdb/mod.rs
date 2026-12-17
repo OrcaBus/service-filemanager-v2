@@ -53,8 +53,9 @@ impl DuckDbStore {
             conn.execute_batch(&format!("load {extension}"))
                 .map_err(setup)?;
         }
+        // Credentials from the chain expire, so DuckDB fetches them again when they do.
         conn.execute_batch(&format!(
-            "create secret (type s3, provider credential_chain, region {})",
+            "create secret (type s3, provider credential_chain, region {}, refresh auto)",
             literal(&config.region)
         ))
         .map_err(setup)?;
@@ -492,5 +493,198 @@ pub(crate) mod tests {
                 "{region}: {result:?}"
             );
         }
+    }
+}
+
+/// Checks against real S3 Metadata tables, ignored by default. Run them with credentials for an
+/// `orcabus-file-manager-v2-*` role in BETA, and the buckets in `FILEMANAGER_TEST_BUCKETS`, in the
+/// same JSON as the API's `--buckets`.
+#[cfg(test)]
+mod integration {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    use duckdb::types::Value;
+
+    use super::*;
+    use crate::{KeyFilter, Limit};
+
+    /// The columns the page statement reads, and their types.
+    const COLUMNS: [(&str, &str); 10] = [
+        ("bucket", "VARCHAR"),
+        ("key", "VARCHAR"),
+        ("sequence_number", "VARCHAR"),
+        ("version_id", "VARCHAR"),
+        ("is_delete_marker", "BOOLEAN"),
+        ("size", "BIGINT"),
+        ("last_modified_date", "TIMESTAMP"),
+        ("e_tag", "VARCHAR"),
+        ("storage_class", "VARCHAR"),
+        ("checksum_algorithm", "VARCHAR"),
+    ];
+
+    fn buckets() -> Vec<Bucket> {
+        let json = std::env::var("FILEMANAGER_TEST_BUCKETS").expect("FILEMANAGER_TEST_BUCKETS");
+        serde_json::from_str(&json).unwrap()
+    }
+
+    fn connect() -> DuckDbStore {
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        let config = DuckDbConfig {
+            region: std::env::var("AWS_REGION").unwrap_or_else(|_| "ap-southeast-2".into()),
+            memory_limit: "4GB".into(),
+            threads: 4,
+            temp_directory: std::env::temp_dir().join("filemanager-duckdb"),
+            extension_directory: home.join(".duckdb").join("extensions"),
+            auto_install: true,
+        };
+        DuckDbStore::connect(&config, buckets()).unwrap()
+    }
+
+    #[test]
+    #[ignore = "reads real tables, needs FILEMANAGER_TEST_BUCKETS and BETA credentials"]
+    fn inventory_columns_and_types() {
+        let store = connect();
+        let conn = store.conn.lock().unwrap();
+
+        for table in store.tables.iter() {
+            let mut statement = conn.prepare(&format!("describe {}", table.sql)).unwrap();
+            let columns: HashMap<String, String> = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+
+            for (name, column_type) in COLUMNS {
+                assert_eq!(
+                    columns.get(name).map(String::as_str),
+                    Some(column_type),
+                    "{}: {name}",
+                    table.bucket
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "reads real tables, needs FILEMANAGER_TEST_BUCKETS and BETA credentials"]
+    async fn buckets_answers_page() {
+        let store = connect();
+
+        for bucket in buckets() {
+            let params = Params {
+                buckets: vec![bucket.name.clone()],
+                limit: Limit::try_from(5).unwrap(),
+                ..Params::default()
+            };
+            let page = store.page(params).await.unwrap();
+
+            assert!(page.results.len() <= 5, "{}", bucket.name);
+            assert!(
+                page.results
+                    .iter()
+                    .all(|record| record.bucket == bucket.name),
+                "{}",
+                bucket.name
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "reads real tables, needs FILEMANAGER_TEST_BUCKETS and BETA credentials"]
+    fn bound_and_literal_pages() {
+        let store = connect();
+        let conn = store.conn.lock().unwrap().try_clone().unwrap();
+        let tables = store.tables.to_vec();
+        let none = HashSet::new();
+
+        let first = Params {
+            limit: Limit::try_from(1).unwrap(),
+            ..Params::default()
+        };
+        let sample = read(&conn, &page_statement(&tables, &first).unwrap(), &none).unwrap();
+        let key = &sample.first().expect("a bucket with objects").key;
+        let prefix = key.rfind('/').map_or(key.as_str(), |end| &key[..=end]);
+        let segments: Vec<&str> = key.split('/').collect();
+        let infix = segments[..segments.len().saturating_sub(1)]
+            .iter()
+            .copied()
+            .max_by_key(|segment| segment.chars().filter(char::is_ascii_digit).count())
+            .unwrap_or(key);
+
+        for (name, glob) in [
+            ("prefix", format!("{}*", escape_glob(prefix))),
+            ("infix", format!("*{}*", escape_glob(infix))),
+        ] {
+            let params = Params {
+                key: Some(KeyFilter::parse(&glob).unwrap()),
+                ..Params::default()
+            };
+            let statement = page_statement(&tables, &params).unwrap();
+            let literal = inline(&statement);
+
+            let mut rows = 0;
+            let bound = timed(|| rows = read(&conn, &statement, &none).unwrap().len());
+            let literal_times = timed(|| {
+                let literal = Statement {
+                    sql: literal.clone(),
+                    values: Vec::new(),
+                };
+                read(&conn, &literal, &none).unwrap();
+            });
+
+            println!("== {name}: {rows} rows");
+            println!("bound: {bound:?}");
+            println!("literal: {literal_times:?}");
+            println!(
+                "bound plan:\n{}",
+                explain(&conn, &statement.sql, &statement.values)
+            );
+            println!("literal plan:\n{}", explain(&conn, &literal, &[]));
+        }
+    }
+
+    fn escape_glob(text: &str) -> String {
+        text.replace('\\', r"\\")
+            .replace('*', r"\*")
+            .replace('?', r"\?")
+    }
+
+    fn inline(statement: &Statement) -> String {
+        let mut values = statement.values.iter();
+        statement
+            .sql
+            .chars()
+            .map(|char| match char {
+                '?' => match values.next() {
+                    Some(Value::Text(text)) => literal(text),
+                    Some(Value::BigInt(number)) => number.to_string(),
+                    other => panic!("can't inline {other:?}"),
+                },
+                char => char.to_string(),
+            })
+            .collect()
+    }
+
+    fn timed(mut run: impl FnMut()) -> Vec<Duration> {
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                run();
+                start.elapsed()
+            })
+            .collect()
+    }
+
+    fn explain(conn: &Connection, sql: &str, values: &[Value]) -> String {
+        let mut statement = conn.prepare(&format!("explain {sql}")).unwrap();
+        statement
+            .query_map(duckdb::params_from_iter(values), |row| {
+                row.get::<_, String>(1)
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n")
     }
 }
