@@ -4,15 +4,17 @@ pub(crate) mod duckdb;
 
 use std::future::Future;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 pub use self::duckdb::{DuckDbConfig, DuckDbStore};
 use crate::{Cursor, Error, Limit, Page, Params, Record};
 
 /// A bucket the filemanager indexes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Bucket {
+    /// The bucket's name.
     #[serde(rename = "bucket")]
     pub name: String,
     /// The AWS account that owns the bucket and its S3 Metadata tables.
@@ -27,6 +29,9 @@ pub struct Bucket {
 pub trait Store: Send + Sync {
     /// The page of current objects that match `params`.
     fn page(&self, params: Params) -> impl Future<Output = Result<Page, Error>> + Send;
+
+    /// The buckets the store reads, sorted by name.
+    fn buckets(&self) -> Vec<Bucket>;
 }
 
 /// The page from rows fetched with one more row than the limit. The extra row only determines

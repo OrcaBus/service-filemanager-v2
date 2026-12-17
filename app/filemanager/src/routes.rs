@@ -12,7 +12,7 @@ use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_swagger_ui::SwaggerUi;
 
-use crate::{Error, Page, Params, Store};
+use crate::{Bucket, Error, Page, Params, Store};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -20,7 +20,7 @@ use crate::{Error, Page, Params, Store};
         description = "The filemanager Query API, search, list and filter the current objects in S3 \
                        across buckets and accounts."
     ),
-    paths(list)
+    paths(list, list_buckets)
 )]
 struct ApiDoc;
 
@@ -29,6 +29,7 @@ struct ApiDoc;
 pub fn router<S: Store + Clone + 'static>(store: S, query_timeout: Duration) -> Router {
     Router::new()
         .route("/api/v1/s3", get(list::<S>))
+        .route("/api/v1/buckets", get(list_buckets::<S>))
         .fallback(not_found)
         .with_state(AppState {
             store,
@@ -58,6 +59,27 @@ async fn list<S: Store>(
         .await
         .map_err(|_| Error::Timeout(state.query_timeout))??;
     Ok(Json(page))
+}
+
+/// List the buckets the filemanager knows about.
+#[utoipa::path(
+    get,
+    path = "/api/v1/buckets",
+    responses(
+        (status = 200, description = "All buckets the Query API knows about sorted by name", body = BucketList),
+    )
+)]
+async fn list_buckets<S: Store>(State(state): State<AppState<S>>) -> Json<BucketList> {
+    Json(BucketList {
+        results: state.store.buckets(),
+    })
+}
+
+/// The buckets the filemanager knows about.
+#[derive(Serialize, ToSchema)]
+struct BucketList {
+    /// The buckets, sorted by name.
+    results: Vec<Bucket>,
 }
 
 /// The routes' state.
@@ -145,6 +167,10 @@ mod tests {
         async fn page(&self, _: Params) -> Result<Page, Error> {
             std::future::pending().await
         }
+
+        fn buckets(&self) -> Vec<Bucket> {
+            Vec::new()
+        }
     }
 
     fn is_error(body: &Value) -> bool {
@@ -220,6 +246,60 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
             assert!(is_error(&body), "{uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn lists_buckets() {
+        let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
+        // Listing buckets doesn't read their tables, so bucket-b's can be missing.
+        let tables = vec![
+            (
+                Bucket {
+                    name: "bucket-b".into(),
+                    account: "210987654321".into(),
+                    archive_tiers: true,
+                },
+                "missing".into(),
+            ),
+            (
+                Bucket {
+                    name: "bucket-a".into(),
+                    account: "123456789012".into(),
+                    archive_tiers: false,
+                },
+                db.tables[0].sql.clone(),
+            ),
+        ];
+        let store = DuckDbStore::with_tables(db.conn, tables);
+
+        let (status, body) = get(router(store, TIMEOUT), "/api/v1/buckets").await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({
+                "results": [
+                    {"bucket": "bucket-a", "account": "123456789012", "archiveTiers": false},
+                    {"bucket": "bucket-b", "account": "210987654321", "archiveTiers": true},
+                ],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn openapi_describes_buckets_route() {
+        let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
+
+        let (_, doc) = get(router(store(db, &[]), TIMEOUT), "/schema/openapi.json").await;
+
+        let properties = doc["components"]["schemas"]["Bucket"]["properties"]
+            .as_object()
+            .unwrap();
+        let mut names: Vec<&str> = properties.keys().map(String::as_str).collect();
+        names.sort();
+
+        assert!(doc["paths"]["/api/v1/buckets"]["get"]["responses"]["200"].is_object());
+        assert_eq!(names, ["account", "archiveTiers", "bucket"]);
     }
 
     #[tokio::test]

@@ -40,6 +40,7 @@ pub struct DuckDbStore {
     conn: Arc<Mutex<Connection>>,
     tables: Arc<Vec<Table>>,
     archive_tiers: Arc<HashSet<String>>,
+    buckets: Arc<Vec<Bucket>>,
 }
 
 impl DuckDbStore {
@@ -117,6 +118,9 @@ impl DuckDbStore {
 
     /// A store over a connection that can read tables.
     pub(crate) fn with_tables(conn: Connection, tables: Vec<(Bucket, String)>) -> Self {
+        let mut buckets: Vec<Bucket> = tables.iter().map(|(bucket, _)| bucket.clone()).collect();
+        buckets.sort_by(|a, b| a.name.cmp(&b.name));
+
         let archive_tiers = tables
             .iter()
             .filter(|(bucket, _)| bucket.archive_tiers)
@@ -136,6 +140,7 @@ impl DuckDbStore {
             conn: Arc::new(Mutex::new(conn)),
             tables: Arc::new(tables),
             archive_tiers: Arc::new(archive_tiers),
+            buckets: Arc::new(buckets),
         }
     }
 
@@ -197,6 +202,10 @@ impl Store for DuckDbStore {
         .await;
         interrupt.disarm();
         page.map_err(|error| query_error(Vec::new(), error))?
+    }
+
+    fn buckets(&self) -> Vec<Bucket> {
+        self.buckets.to_vec()
     }
 }
 

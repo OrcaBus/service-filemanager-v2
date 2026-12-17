@@ -17,7 +17,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use axum::http::StatusCode;
-    use filemanager::{Error, KeyFilter, Page, Params, StorageClass};
+    use filemanager::{Bucket, Error, KeyFilter, Page, Params, StorageClass};
     use http_body_util::BodyExt;
     use lambda_http::Request;
     use serde_json::{Value, json};
@@ -41,6 +41,10 @@ mod tests {
                 results: vec![],
                 next_cursor: None,
             })
+        }
+
+        fn buckets(&self) -> Vec<Bucket> {
+            Vec::new()
         }
     }
 

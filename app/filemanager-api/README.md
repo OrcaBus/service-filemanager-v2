@@ -26,6 +26,7 @@ cargo run --release -p filemanager-api -- --auto-install
 Then query it:
 
 ```sh
+curl 'http://127.0.0.1:8000/api/v1/buckets'
 curl 'http://127.0.0.1:8000/api/v1/s3?limit=10'
 curl 'http://127.0.0.1:8000/api/v1/s3?bucket=<bucket>&key=<prefix>/*'
 curl 'http://127.0.0.1:8000/api/v1/s3?key=*/<id>/*&storageClass=GLACIER&minSize=1000000'
