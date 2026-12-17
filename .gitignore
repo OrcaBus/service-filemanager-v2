@@ -6,3 +6,28 @@
 # draw.io backups
 *.drawio.bkp
 .$*.drawio*
+
+# Rust
+app/target*
+
+# Node and CDK
+*.js
+!jest.config.js
+*.d.ts
+node_modules
+.cdk.staging
+cdk.out
+
+# Python
+__pycache__/
+
+# Synthetic data tooling: raw exports, the profile and generated output
+tools/synthetic/*.csv
+tools/synthetic/*.parquet
+tools/synthetic/*.dump
+nogit/tools/synthetic/cache/
+nogit/tools/synthetic/profile.json
+nogit/tools/synthetic/out/
+
+# Local reference docs, not committed
+nogit/

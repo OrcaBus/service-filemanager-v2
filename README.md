@@ -10,7 +10,7 @@ not needed or blocks current consumers unnecessarily.
 This is a redesign of [service-filemanager] (v1). v1 keeps running while its consumers move across
 gradually.
 
-![Filemanager architecture](docs/diagrams/filemanager-architecture.png)
+![Filemanager architecture](docs/diagrams/filemanager-architecture.drawio.svg)
 
 ## In scope
 
@@ -21,7 +21,8 @@ gradually.
 - Holds the **current state of S3 only**. History stays with the warehouse ([orcahouse]).
 - Serves a small Query API: search, list, and filter across buckets and accounts, without the caller
   needing S3 permissions.
-- Keeps a database cache of current state that can be rebuilt from S3 at any time.
+- Answers queries straight from the inventory table. It will also keep a database cache of current
+  state, rebuildable from S3 at any time, as a second, faster path.
 - Feeds the warehouse.
 
 **Extensions**, each has its own deployment and talks to S3 and the core's Query API:
@@ -45,12 +46,17 @@ gradually.
 | Document                                    | What it is                                                                                                      |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | [decisions/](docs/decisions/README.md)      | Architecture decision records.                                                                                  |
+| [api-guide.md](docs/api-guide.md)           | Examples of querying the deployed API.                                                                          |
 | [v1-usage-audit.md](docs/v1-usage-audit.md) | Where v1 is used today.                                                                                         |
 | [diagrams/](docs/diagrams)                  | [`filemanager-architecture.drawio.svg`](docs/diagrams/filemanager-architecture.drawio.svg) is the architecture. |
 
 ## Development
 
 Checks and formatting run as [pre-commit](https://pre-commit.com/) hooks.
+
+The core is a Rust workspace in [app/](app/README.md). Its deployment is TypeScript CDK in `bin/`
+and `infrastructure/`. Run `make install-all` once, then `make check-all` and `make test-all` run
+what CI runs.
 
 [service-filemanager]: https://github.com/OrcaBus/service-filemanager
 [orcahouse]: https://github.com/umccr/orcahouse

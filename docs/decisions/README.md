@@ -35,10 +35,12 @@ style.
 
 Status values: Proposed, Accepted, Rejected, Superseded by NNNN.
 
-| #    | Decision                                                                                              | Status   |
-| ---- | ----------------------------------------------------------------------------------------------------- | -------- |
-| 0001 | [A core service plus extensions](0001-core-plus-extensions.md)                                        | Accepted |
-| 0002 | [The core holds current state from the S3 Metadata tables](0002-s3-metadata-tables.md)                | Accepted |
-| 0003 | [Annotations are owned centrally](0003-central-annotations.md)                                        | Accepted |
-| 0004 | [Identity comes from the object](0004-identity-from-the-object.md)                                    | Proposed |
-| 0005 | [The filemanager lists the storage locations OrcaBus knows about](0005-scope-and-storage-register.md) | Accepted |
+| #    | Decision                                                                                                                        | Status   |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| 0001 | [A core service plus extensions](0001-core-plus-extensions.md)                                                                  | Accepted |
+| 0002 | [The core holds current state from the S3 Metadata tables](0002-s3-metadata-tables.md)                                          | Accepted |
+| 0003 | [Annotations are owned centrally](0003-central-annotations.md)                                                                  | Accepted |
+| 0004 | [Identity comes from the object](0004-identity-from-the-object.md)                                                              | Proposed |
+| 0005 | [The filemanager lists the storage locations OrcaBus knows about](0005-scope-and-storage-register.md)                           | Accepted |
+| 0006 | [Metadata tables are configured with Terraform and read through table bucket policies](0006-terraform-table-bucket-policies.md) | Accepted |
+| 0007 | [The no-cache path queries the inventory tables with DuckDB](0007-duckdb-no-cache-path.md)                                      | Accepted |

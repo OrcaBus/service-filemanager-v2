@@ -1,0 +1,12 @@
+build/
+coverage/
+
+pnpm-lock.yaml
+
+cdk.out/
+cdk.json
+cdk.context.json
+
+tsconfig.json
+
+app/target/
