@@ -2,20 +2,23 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, de};
+use utoipa::IntoParams;
 
 use crate::{Cursor, Error, KeyFilter, StorageClass};
 
 /// The parameters of `GET /api/v1/s3`.
 ///
 /// Attribute filters apply to each key's current version only.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
 pub struct Params {
     /// The buckets to search. Empty means every bucket.
     #[serde(default, rename = "bucket")]
     pub buckets: Vec<String>,
     /// The keys to match, either exactly or a prefix or pattern. Empty means any key.
     #[serde(default, deserialize_with = "key_filter")]
+    #[param(value_type = Option<String>)]
     pub key: Option<KeyFilter>,
     /// The storage classes to match. Empty means any storage class.
     #[serde(default, rename = "storageClass")]
@@ -32,8 +35,10 @@ pub struct Params {
     pub modified_before: Option<DateTime<Utc>>,
     /// The maximum objects to return in a page.
     #[serde(default)]
+    #[param(value_type = Option<u32>, minimum = 1, maximum = 1000, default = 1000)]
     pub limit: Limit,
-    /// The cursor to fetch.
+    /// The previous page's `nextCursor` which is used to get the next page.
+    #[param(value_type = Option<String>)]
     pub cursor: Option<Cursor>,
 }
 

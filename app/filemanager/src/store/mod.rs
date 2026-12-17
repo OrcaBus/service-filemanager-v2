@@ -1,6 +1,6 @@
 //! The locations of pages of current objects. Each backend implements [`Store`].
 
-mod duckdb;
+pub(crate) mod duckdb;
 
 use std::future::Future;
 

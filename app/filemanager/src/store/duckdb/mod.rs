@@ -270,12 +270,12 @@ fn identifier(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::statement::tests::{Inventory, version};
+pub(crate) mod tests {
+    pub(crate) use super::statement::tests::{Inventory, version};
     use super::*;
     use crate::{Params, Store};
 
-    fn store(db: Inventory, archive_tiers: &[&str]) -> DuckDbStore {
+    pub(crate) fn store(db: Inventory, archive_tiers: &[&str]) -> DuckDbStore {
         let tables = db
             .tables
             .into_iter()
@@ -474,7 +474,7 @@ mod tests {
         for account in [
             "12345678901",
             "1234567890123",
-            "12345678901a",
+            "12345678901a", // pragma: allowlist secret
             "123456789012'",
         ] {
             let result = check_config("ap-southeast-2", &[bucket("a", account)]);

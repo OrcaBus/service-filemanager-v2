@@ -4,11 +4,14 @@ use std::fmt;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use utoipa::openapi::RefOr;
+use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
 
 use crate::Cursor;
 
 /// A current object record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub bucket: String,
@@ -21,20 +24,22 @@ pub struct Record {
     pub last_modified: DateTime<Utc>,
     pub e_tag: String,
     pub storage_class: StorageClass,
-    /// Whether the object must be restored before it can be read, or `null` if that's unknown. See
-    /// [`StorageClass::is_archived`].
+    /// Whether the object must be restored before it can be read, `true` for GLACIER and
+    /// DEEP_ARCHIVE, `null` for INTELLIGENT_TIERING in buckets that use its archive tiers, and
+    /// `false` otherwise.
     pub is_archived: Option<bool>,
     /// The algorithm of the object's checksum, or `null` if it has none.
     pub checksum_algorithm: Option<String>,
 }
 
 /// The page of results.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     /// Results ordered by bucket and then by key.
     pub results: Vec<Record>,
     /// The next cursor to pass to get the next page, or `null` if this is the last page.
+    #[schema(value_type = Option<String>)]
     pub next_cursor: Option<Cursor>,
 }
 
@@ -86,6 +91,35 @@ impl StorageClass {
         }
     }
 }
+
+impl StorageClass {
+    /// Every class this version knows.
+    const KNOWN: [StorageClass; 11] = [
+        Self::Standard,
+        Self::ReducedRedundancy,
+        Self::StandardIa,
+        Self::OnezoneIa,
+        Self::IntelligentTiering,
+        Self::Glacier,
+        Self::DeepArchive,
+        Self::Outposts,
+        Self::GlacierIr,
+        Self::Snow,
+        Self::ExpressOnezone,
+    ];
+}
+
+impl utoipa::PartialSchema for StorageClass {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .enum_values(Some(Self::KNOWN.iter().map(StorageClass::as_str)))
+            .description(Some("An S3 storage class."))
+            .into()
+    }
+}
+
+impl ToSchema for StorageClass {}
 
 impl From<String> for StorageClass {
     fn from(name: String) -> Self {
