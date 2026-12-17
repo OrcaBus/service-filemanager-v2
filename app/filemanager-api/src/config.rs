@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::Parser;
 use filemanager::{Bucket, DuckDbConfig};
@@ -36,6 +37,15 @@ pub(crate) struct Args {
     /// The address to listen on, outside Lambda.
     #[arg(long, env = "FILEMANAGER_ADDRESS", default_value = "127.0.0.1:8000")]
     address: SocketAddr,
+    /// How many seconds a page's query can take before it's stopped and the API returns a 504.
+    /// The default is below API Gateway's 30 s limit.
+    #[arg(
+        long,
+        env = "FILEMANAGER_QUERY_TIMEOUT",
+        default_value_t = 25,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    query_timeout: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +102,7 @@ pub(crate) struct Config {
     pub(crate) buckets: Vec<Bucket>,
     pub(crate) duckdb: DuckDbConfig,
     pub(crate) mode: Mode,
+    pub(crate) query_timeout: Duration,
 }
 
 /// How the Query API is served.
@@ -145,6 +156,7 @@ impl Args {
                 auto_install: self.auto_install,
             },
             mode,
+            query_timeout: Duration::from_secs(self.query_timeout),
         })
     }
 }
@@ -228,6 +240,7 @@ mod tests {
             }
         );
         assert_eq!(config.mode, Mode::Server("127.0.0.1:8000".parse().unwrap()));
+        assert_eq!(config.query_timeout, Duration::from_secs(25));
     }
 
     #[test]
@@ -259,6 +272,8 @@ mod tests {
             "--auto-install",
             "--address",
             "0.0.0.0:9000",
+            "--query-timeout",
+            "10",
         ])
         .unwrap();
 
@@ -274,6 +289,7 @@ mod tests {
             }
         );
         assert_eq!(config.mode, Mode::Server("0.0.0.0:9000".parse().unwrap()));
+        assert_eq!(config.query_timeout, Duration::from_secs(10));
     }
 
     fn lambda(memory: Option<u64>) -> Defaults {

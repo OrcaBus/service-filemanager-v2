@@ -4,9 +4,10 @@ mod statement;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use duckdb::Connection;
+use duckdb::{Connection, InterruptHandle};
 
 use self::statement::{Statement, Table, page_statement, read_record};
 use super::into_page;
@@ -154,27 +155,37 @@ impl DuckDbStore {
 impl Store for DuckDbStore {
     async fn page(&self, params: Params) -> Result<Page, Error> {
         let tables = self.tables(&params.buckets)?;
-        let conn = Arc::clone(&self.conn);
         let archive_tiers = Arc::clone(&self.archive_tiers);
+        // Create a dedicated connection which shared attached tables and caches.
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_clone()
+            .map_err(|error| query_error(Vec::new(), error))?;
+        let interrupt = Interrupt::on_drop(&conn);
+        let interrupted = interrupt.flag();
 
-        tokio::task::spawn_blocking(move || {
-            // Create a dedicated connection which shared attached tables and caches.
-            let conn = conn
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .try_clone()
-                .map_err(|error| query_error(Vec::new(), error))?;
+        let page = tokio::task::spawn_blocking(move || {
             let Some(statement) = page_statement(&tables, &params) else {
                 return Ok(into_page(Vec::new(), params.limit));
             };
 
-            let records = read(&conn, &statement, &archive_tiers)
-                .map_err(|error| query_error(failing(&conn, &tables), error))?;
+            let records = read(&conn, &statement, &archive_tiers).map_err(|error| {
+                // Nothing waits for an interrupted page, so don't start more queries.
+                let buckets = if interrupted.load(Ordering::Acquire) {
+                    Vec::new()
+                } else {
+                    failing(&conn, &tables)
+                };
+                query_error(buckets, error)
+            })?;
 
             Ok(into_page(records, params.limit))
         })
-        .await
-        .map_err(|error| query_error(Vec::new(), error))?
+        .await;
+        interrupt.disarm();
+        page.map_err(|error| query_error(Vec::new(), error))?
     }
 }
 
@@ -213,6 +224,42 @@ fn query_error(
     Error::Query {
         buckets,
         source: Box::new(error),
+    }
+}
+
+/// Interrupts a page's query when the page is dropped before the query finishes.
+struct Interrupt {
+    handle: Arc<InterruptHandle>,
+    interrupted: Arc<AtomicBool>,
+    armed: bool,
+}
+
+impl Interrupt {
+    fn on_drop(conn: &Connection) -> Self {
+        Self {
+            handle: conn.interrupt_handle(),
+            interrupted: Arc::new(AtomicBool::new(false)),
+            armed: true,
+        }
+    }
+
+    /// Whether the query was interrupted, for the query's thread to check.
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.interrupted)
+    }
+
+    /// The query finished, so dropping this no longer interrupts it.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Interrupt {
+    fn drop(&mut self) {
+        if self.armed {
+            self.interrupted.store(true, Ordering::Release);
+            self.handle.interrupt();
+        }
     }
 }
 
@@ -299,6 +346,8 @@ fn identifier(name: &str) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Duration;
+
     pub(crate) use super::statement::tests::{Inventory, version};
     use super::*;
     use crate::{Params, Store};
@@ -427,6 +476,46 @@ pub(crate) mod tests {
             matches!(&result, Err(Error::Query { buckets, .. }) if buckets == &["bucket-b"]),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn dropped_page_interrupts_query() {
+        // With one blocking thread, the fast page only runs once the slow page's query stops.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
+        // Scanning this takes hours, but it never matches a row, so it uses no memory.
+        db.conn
+            .execute_batch(&format!(
+                "create view slow as select inventory.* from {} inventory, \
+                 range(1_000_000_000_000_000) where md5(range::varchar) = ''",
+                db.tables[0].sql
+            ))
+            .unwrap();
+        let tables = vec![
+            (bucket("bucket-a", "123456789012"), db.tables[0].sql.clone()),
+            (bucket("bucket-b", "123456789012"), "slow".into()),
+        ];
+        let store = DuckDbStore::with_tables(db.conn, tables);
+
+        let fast = runtime.block_on(async {
+            let slow = store.page(params("bucket=bucket-b"));
+            let dropped = tokio::time::timeout(Duration::from_millis(200), slow).await;
+            assert!(dropped.is_err(), "the slow page finished");
+
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                store.page(params("bucket=bucket-a")),
+            )
+            .await
+        });
+        // Don't wait for a query that wasn't interrupted.
+        runtime.shutdown_timeout(Duration::from_secs(1));
+
+        assert!(matches!(fast, Ok(Ok(_))), "{fast:?}");
     }
 
     fn bucket(name: &str, account: &str) -> Bucket {

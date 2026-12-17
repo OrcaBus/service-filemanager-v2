@@ -6,6 +6,7 @@ mod lambda;
 use std::error::Error;
 use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
 use filemanager::{DuckDbStore, router};
@@ -48,8 +49,10 @@ fn main() -> ExitCode {
     let result: Result<(), Box<dyn Error + Send + Sync>> = tokio::runtime::Runtime::new()
         .map_err(Into::into)
         .and_then(|runtime| match config.mode {
-            Mode::Server(address) => runtime.block_on(serve(address, store)).map_err(Into::into),
-            Mode::Lambda => runtime.block_on(lambda::run(store)),
+            Mode::Server(address) => runtime
+                .block_on(serve(address, store, config.query_timeout))
+                .map_err(Into::into),
+            Mode::Lambda => runtime.block_on(lambda::run(store, config.query_timeout)),
         });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -61,10 +64,14 @@ fn main() -> ExitCode {
 }
 
 /// Serves the Query API until Ctrl-C.
-async fn serve(address: SocketAddr, store: DuckDbStore) -> std::io::Result<()> {
+async fn serve(
+    address: SocketAddr,
+    store: DuckDbStore,
+    query_timeout: Duration,
+) -> std::io::Result<()> {
     let listener = TcpListener::bind(address).await?;
     info!(%address, "listening");
-    axum::serve(listener, router(store))
+    axum::serve(listener, router(store, query_timeout))
         .with_graceful_shutdown(shutdown())
         .await
 }

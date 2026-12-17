@@ -1,10 +1,15 @@
 //! Runs the Query API as a Lambda function behind an API Gateway HTTP API.
 
+use std::time::Duration;
+
 use filemanager::{Store, router};
 
 /// Answers API Gateway HTTP API events until Lambda stops the function.
-pub(crate) async fn run<S: Store + Clone + 'static>(store: S) -> Result<(), lambda_http::Error> {
-    lambda_http::run(router(store)).await
+pub(crate) async fn run<S: Store + Clone + 'static>(
+    store: S,
+    query_timeout: Duration,
+) -> Result<(), lambda_http::Error> {
+    lambda_http::run(router(store, query_timeout)).await
 }
 
 #[cfg(test)]
@@ -73,7 +78,10 @@ mod tests {
 
     async fn call(store: Recorder, event: Value) -> (StatusCode, Value) {
         let request: Request = lambda_http::request::from_str(&event.to_string()).unwrap();
-        let response = router(store).oneshot(request).await.unwrap();
+        let response = router(store, Duration::from_secs(25))
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&body).unwrap())

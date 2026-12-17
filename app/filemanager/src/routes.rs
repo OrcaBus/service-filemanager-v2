@@ -1,6 +1,7 @@
 //! The Query API HTTP routes.
 
 use std::error::Error as _;
+use std::time::Duration;
 
 use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
@@ -23,12 +24,16 @@ use crate::{Error, Page, Params, Store};
 )]
 struct ApiDoc;
 
-/// The Query API routes which reads pages from `store`.
-pub fn router<S: Store + Clone + 'static>(store: S) -> Router {
+/// The Query API routes which reads pages from `store`. A page that takes longer than
+/// `query_timeout` is a 504, and the store's query is dropped.
+pub fn router<S: Store + Clone + 'static>(store: S, query_timeout: Duration) -> Router {
     Router::new()
         .route("/api/v1/s3", get(list::<S>))
         .fallback(not_found)
-        .with_state(store)
+        .with_state(AppState {
+            store,
+            query_timeout,
+        })
         .merge(SwaggerUi::new("/schema/swagger-ui").url("/schema/openapi.json", ApiDoc::openapi()))
 }
 
@@ -41,14 +46,25 @@ pub fn router<S: Store + Clone + 'static>(store: S) -> Router {
         (status = 200, description = "A page of current objects", body = Page),
         (status = 400, description = "The parameters are invalid", body = ErrorBody),
         (status = 502, description = "Reading a bucket failed", body = ErrorBody),
+        (status = 504, description = "The query took too long", body = ErrorBody),
     )
 )]
 async fn list<S: Store>(
-    State(store): State<S>,
+    State(state): State<AppState<S>>,
     RawQuery(query): RawQuery,
 ) -> Result<Json<Page>, Error> {
     let params = Params::from_query(query.as_deref().unwrap_or_default())?;
-    Ok(Json(store.page(params).await?))
+    let page = tokio::time::timeout(state.query_timeout, state.store.page(params))
+        .await
+        .map_err(|_| Error::Timeout(state.query_timeout))??;
+    Ok(Json(page))
+}
+
+/// The routes' state.
+#[derive(Clone)]
+struct AppState<S> {
+    store: S,
+    query_timeout: Duration,
 }
 
 async fn not_found() -> Response {
@@ -67,6 +83,7 @@ impl IntoResponse for Error {
             Error::InvalidParams(_) => StatusCode::BAD_REQUEST,
             // The storage the API reads from failed rather than the request.
             Error::Query { .. } => StatusCode::BAD_GATEWAY,
+            Error::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
             Error::Setup(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status.is_server_error() {
@@ -94,6 +111,8 @@ fn causes(error: &Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -115,6 +134,19 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap())
     }
 
+    /// A query timeout no test page reaches.
+    const TIMEOUT: Duration = Duration::from_secs(25);
+
+    /// A store whose pages never finish.
+    #[derive(Clone)]
+    struct Stuck;
+
+    impl Store for Stuck {
+        async fn page(&self, _: Params) -> Result<Page, Error> {
+            std::future::pending().await
+        }
+    }
+
     fn is_error(body: &Value) -> bool {
         body.as_object()
             .is_some_and(|body| body.len() == 1 && body["message"].is_string())
@@ -129,7 +161,7 @@ mod tests {
             .e_tag("abc")
             .class(StorageClass::Glacier)]);
 
-        let (status, body) = get(router(store(db, &[])), "/api/v1/s3").await;
+        let (status, body) = get(router(store(db, &[]), TIMEOUT), "/api/v1/s3").await;
 
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
@@ -158,7 +190,7 @@ mod tests {
             version("bucket-a", "runs/b.bam"),
             version("bucket-a", "other/c.bam"),
         ]);
-        let router = router(store(db, &[]));
+        let router = router(store(db, &[]), TIMEOUT);
 
         let (_, first) = get(router.clone(), "/api/v1/s3?key=runs/*&limit=1").await;
         let cursor = first["nextCursor"].as_str().unwrap();
@@ -176,7 +208,7 @@ mod tests {
     #[tokio::test]
     async fn bad_parameters_are_400() {
         let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
-        let router = router(store(db, &[]));
+        let router = router(store(db, &[]), TIMEOUT);
 
         for uri in [
             "/api/v1/s3?limit=0",
@@ -200,9 +232,17 @@ mod tests {
         };
         let store = DuckDbStore::with_tables(db.conn, vec![(broken, "missing".into())]);
 
-        let (status, body) = get(router(store), "/api/v1/s3").await;
+        let (status, body) = get(router(store, TIMEOUT), "/api/v1/s3").await;
 
         assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(is_error(&body), "{body}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_page_is_504() {
+        let (status, body) = get(router(Stuck, TIMEOUT), "/api/v1/s3").await;
+
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
         assert!(is_error(&body), "{body}");
     }
 
@@ -210,7 +250,7 @@ mod tests {
     async fn openapi_describes_list_route() {
         let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
 
-        let (status, doc) = get(router(store(db, &[])), "/schema/openapi.json").await;
+        let (status, doc) = get(router(store(db, &[]), TIMEOUT), "/schema/openapi.json").await;
         let operation = &doc["paths"]["/api/v1/s3"]["get"];
         let parameters = operation["parameters"].as_array().unwrap();
         let mut names: Vec<&str> = parameters
@@ -241,7 +281,7 @@ mod tests {
         );
         assert_eq!(doc["info"]["title"], "filemanager");
         assert!(doc["info"]["description"].is_string());
-        for status in ["200", "400", "502"] {
+        for status in ["200", "400", "502", "504"] {
             assert!(operation["responses"][status].is_object(), "{status}");
         }
         let schemas = &doc["components"]["schemas"];
@@ -260,7 +300,7 @@ mod tests {
     async fn swagger_ui_served() {
         let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
 
-        let response = router(store(db, &[]))
+        let response = router(store(db, &[]), TIMEOUT)
             .oneshot(
                 Request::get("/schema/swagger-ui/")
                     .body(Body::empty())
@@ -278,7 +318,7 @@ mod tests {
     async fn unknown_routes_are_json_404() {
         let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
 
-        let (status, body) = get(router(store(db, &[])), "/api/v1/nope").await;
+        let (status, body) = get(router(store(db, &[]), TIMEOUT), "/api/v1/nope").await;
 
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert!(is_error(&body), "{body}");

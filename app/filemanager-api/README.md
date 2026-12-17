@@ -37,6 +37,9 @@ Send `+` as `%2B` and `\` as `%5C` in parameters. Swagger UI is at
 `--help` lists every option and its environment variable. `RUST_LOG` sets the log level, for example
 `RUST_LOG=debug`.
 
+A page whose query takes longer than `--query-timeout`, 25 s by default, returns a 504, and its
+query is stopped. The default is below API Gateway's 30 s limit.
+
 ## Running as a Lambda function
 
 When Lambda starts it, with `AWS_LAMBDA_RUNTIME_API` set, it answers API Gateway HTTP API events
