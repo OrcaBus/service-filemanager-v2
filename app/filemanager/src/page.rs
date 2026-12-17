@@ -1,41 +1,32 @@
-//! The page statement, moved from the engine spike that ADR 0007 records.
-//!
-//! Each page is one SQL statement: a `UNION ALL` with a branch per bucket, from the cursor's bucket
-//! onwards. A branch filters keys, keeps the latest row per key, drops delete markers, applies
-//! the attribute filters, then orders by key with the page's limit. The whole statement orders by
-//! bucket and key with the same limit.
-//!
-//! Key and attribute filters are still SQL expressions here, as they were in the spike.
+//! Page statements where an SQL statement is represents by a `union all` on buckets.
 
 #![cfg_attr(
     not(test),
     expect(dead_code, reason = "nothing outside the tests builds pages yet")
 )]
 
-/// A bucket and the SQL that names its inventory table.
+/// A bucket and the SQL that has an inventory table.
 pub(crate) struct Table {
     pub(crate) bucket: String,
     pub(crate) sql: String,
 }
 
-/// The last row of the previous page, as (bucket, key).
+/// The last row of the previous page.
 pub(crate) type Cursor = (String, String);
 
-/// The current objects in a table that match `key_filter`: the latest row per key, unless that
-/// row is a delete marker. Key filters can run first, because every version of a key shares it.
+/// The current objects in a table that match `key_filter`.
 pub(crate) fn current_sql(table: &str, key_filter: &str) -> String {
     format!(
-        "SELECT * FROM (\
-           SELECT bucket, key, version_id, size, last_modified_date, e_tag, storage_class, \
+        "select * from (\
+           select bucket, key, version_id, size, last_modified_date, e_tag, storage_class, \
                   checksum_algorithm, is_delete_marker \
-           FROM {table} WHERE {key_filter} \
-           QUALIFY row_number() OVER (PARTITION BY key ORDER BY sequence_number DESC) = 1\
-         ) WHERE NOT coalesce(is_delete_marker, false)"
+           from {table} where {key_filter} \
+           qualify row_number() over (partition by key order by sequence_number desc) = 1\
+         ) where not coalesce(is_delete_marker, false)"
     )
 }
 
-/// One page as a single statement. Attribute filters run after the latest version is chosen, so
-/// an older version can't match in place of the current one.
+/// A page as a statement with attribute filters run after version choice.
 pub(crate) fn page_sql(
     tables: &[Table],
     key_filter: &str,
@@ -49,50 +40,44 @@ pub(crate) fn page_sql(
         .map(|table| {
             let filter = match cursor {
                 Some((bucket, key)) if &table.bucket == bucket => {
-                    format!("({key_filter}) AND key > {}", literal(key))
+                    format!("({key_filter}) and key > {}", literal(key))
                 }
                 _ => key_filter.to_string(),
             };
             format!(
-                "(SELECT * FROM ({}) WHERE {attribute_filter} ORDER BY key LIMIT {limit})",
+                "(select * from ({}) where {attribute_filter} order by key limit {limit})",
                 current_sql(&table.sql, &filter)
             )
         })
         .collect();
 
     if branches.is_empty() {
-        return "SELECT NULL::VARCHAR AS bucket, NULL::VARCHAR AS key WHERE false".to_string();
+        return "select null::varchar as bucket, null::varchar as key where false".to_string();
     }
     format!(
-        "SELECT * FROM ({}) ORDER BY bucket, key LIMIT {limit}",
-        branches.join(" UNION ALL ")
+        "select * from ({}) order by bucket, key limit {limit}",
+        branches.join(" union all ")
     )
 }
 
-/// A SQL string literal.
+/// An SQL string literal.
 pub(crate) fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// The spike's self-test checks, over plain DuckDB tables with the inventory's columns.
 #[cfg(test)]
 mod tests {
     use duckdb::Connection;
 
     use super::*;
 
-    /// Rows per synthetic table: three versions per key.
     const ROWS: u64 = 3_000;
     const KEYS: u64 = ROWS / 3;
-    /// The latest version of every tenth key is a delete marker.
     const CURRENT: usize = (KEYS - KEYS.div_ceil(10)) as usize;
     const LIMIT: u32 = 100;
-    /// Key 1 is live. Its versions are v0, v1 and v2, with sizes 10, 11 and 12.
     const LIVE_KEY: &str = "pipeline/development/analysis/wf01/run000000/file00000001.bam";
-    /// Key 0's latest version is a delete marker.
     const DELETED_KEY: &str = "pipeline/development/analysis/wf00/run000000/file00000000.bam";
 
-    /// Two synthetic inventory tables in an in-memory database.
     fn synthetic() -> (Connection, Vec<Table>) {
         let conn = Connection::open_in_memory().unwrap();
         let tables = vec![
@@ -111,22 +96,21 @@ mod tests {
         (conn, tables)
     }
 
-    /// Three versions per key, and every version of a key has a different size.
     fn synthetic_table(table: &Table) -> String {
         format!(
-            "CREATE TABLE {sql} AS \
-             SELECT {bucket} AS bucket, \
-                    printf('pipeline/development/analysis/wf%02d/run%06d/file%08d.bam', k % 7, k // 100, k) AS key, \
-                    printf('%020d', i) AS sequence_number, \
-                    printf('v%d', i % 3) AS version_id, \
-                    (i % 3 = 2 AND k % 10 = 0) AS is_delete_marker, \
-                    k * 10 + i % 3 AS size, \
-                    TIMESTAMP '2026-01-01' + to_seconds(i) AS last_modified_date, \
-                    md5(i::VARCHAR) AS e_tag, \
-                    CASE k % 20 WHEN 0 THEN 'GLACIER' WHEN 1 THEN 'DEEP_ARCHIVE' \
-                                WHEN 2 THEN 'INTELLIGENT_TIERING' ELSE 'STANDARD' END AS storage_class, \
-                    'CRC64NVME' AS checksum_algorithm \
-             FROM (SELECT i, i // 3 AS k FROM range({ROWS}) AS t(i))",
+            "create table {sql} as \
+             select {bucket} as bucket, \
+                    printf('pipeline/development/analysis/wf%02d/run%06d/file%08d.bam', k % 7, k // 100, k) as key, \
+                    printf('%020d', i) as sequence_number, \
+                    printf('v%d', i % 3) as version_id, \
+                    (i % 3 = 2 and k % 10 = 0) as is_delete_marker, \
+                    k * 10 + i % 3 as size, \
+                    timestamp '2026-01-01' + to_seconds(i) as last_modified_date, \
+                    md5(i::varchar) as e_tag, \
+                    case k % 20 when 0 then 'GLACIER' when 1 then 'DEEP_ARCHIVE' \
+                                when 2 then 'INTELLIGENT_TIERING' else 'STANDARD' end as storage_class, \
+                    'CRC64NVME' as checksum_algorithm \
+             from (select i, i // 3 as k from range({ROWS}) as t(i))",
             sql = table.sql,
             bucket = literal(&table.bucket),
         )
@@ -154,16 +138,16 @@ mod tests {
         let current = count(
             &conn,
             &format!(
-                "SELECT count(*) FROM ({})",
-                current_sql(&tables[0].sql, "TRUE")
+                "select count(*) from ({})",
+                current_sql(&tables[0].sql, "true")
             ),
         );
         // arg_max finds each key's latest row another way.
         let by_arg_max = count(
             &conn,
             &format!(
-                "SELECT count(*) FROM (SELECT arg_max(is_delete_marker, sequence_number) AS deleted \
-                 FROM {} GROUP BY key) WHERE NOT deleted",
+                "select count(*) from (select arg_max(is_delete_marker, sequence_number) as deleted \
+                 from {} group by key) where not deleted",
                 tables[0].sql
             ),
         );
@@ -178,7 +162,7 @@ mod tests {
         let version: String = conn
             .query_row(
                 &format!(
-                    "SELECT version_id FROM ({})",
+                    "select version_id from ({})",
                     current_sql(&tables[0].sql, &format!("key = {}", literal(LIVE_KEY)))
                 ),
                 [],
@@ -190,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn attribute_filters_apply_to_current_version_only() {
+    fn attribute_filters_apply_to_current_version() {
         let (conn, tables) = synthetic();
         // v0 has size 10, but the current version has size 12.
         let page = fetch_page(
@@ -208,14 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn deleted_key_is_not_returned() {
+    fn deleted_key_not_returned() {
         let (conn, tables) = synthetic();
         let page = fetch_page(
             &conn,
             &page_sql(
                 &tables,
                 &format!("key = {}", literal(DELETED_KEY)),
-                "TRUE",
+                "true",
                 None,
                 LIMIT,
             ),
@@ -225,14 +209,14 @@ mod tests {
     }
 
     #[test]
-    fn paging_returns_every_current_object_once_in_order() {
+    fn paging_returns_every_current_object() {
         let (conn, tables) = synthetic();
         let mut all: Vec<Cursor> = Vec::new();
         let mut cursor = None;
         loop {
             let page = fetch_page(
                 &conn,
-                &page_sql(&tables, "TRUE", "TRUE", cursor.as_ref(), LIMIT),
+                &page_sql(&tables, "true", "true", cursor.as_ref(), LIMIT),
             );
             let Some(last) = page.last().cloned() else {
                 break;

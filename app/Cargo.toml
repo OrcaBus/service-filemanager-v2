@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["filemanager-core", "filemanager-api"]
+members = ["filemanager", "filemanager-api"]
 
 [workspace.package]
 version = "0.1.0"
+authors = ["Marko Malenic <mmalenic1@gmail.com>"]
 license = "MIT"
 edition = "2024"

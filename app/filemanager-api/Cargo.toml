@@ -2,6 +2,7 @@
 name = "filemanager-api"
 description = "Runs the Query API as a Lambda function or a local server."
 version.workspace = true
+authors.workspace = true
 license.workspace = true
 edition.workspace = true
 
