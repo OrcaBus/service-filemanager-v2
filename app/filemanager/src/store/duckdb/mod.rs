@@ -3,7 +3,7 @@
 mod statement;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use duckdb::Connection;
@@ -11,6 +11,10 @@ use duckdb::Connection;
 use self::statement::{Statement, Table, page_statement, read_record};
 use super::into_page;
 use crate::{Bucket, Error, Page, Params, Record, Store};
+
+/// The extensions the store loads. `iceberg` needs `parquet` and `avro`, which the
+/// bundled DuckDB doesn't include.
+const EXTENSIONS: [&str; 5] = ["aws", "httpfs", "parquet", "avro", "iceberg"];
 
 /// The configuration for the DuckDB storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +41,24 @@ pub struct DuckDbStore {
 }
 
 impl DuckDbStore {
+    /// Downloads the extensions the store loads into `directory` for packaging.
+    pub fn install_extensions(directory: &Path) -> Result<(), Error> {
+        let setup =
+            |error: duckdb::Error| Error::Setup(format!("installing extensions failed: {error}"));
+
+        let conn = Connection::open_in_memory().map_err(setup)?;
+        conn.execute_batch(&format!(
+            "set extension_directory = {}",
+            literal(&directory.to_string_lossy())
+        ))
+        .map_err(setup)?;
+        for extension in EXTENSIONS {
+            conn.execute_batch(&format!("install {extension}"))
+                .map_err(setup)?;
+        }
+        Ok(())
+    }
+
     /// Sets up DuckDB, loads extensions and attaches each owner account's `aws-s3` table.
     pub fn connect(config: &DuckDbConfig, buckets: Vec<Bucket>) -> Result<Self, Error> {
         check_config(&config.region, &buckets)?;
@@ -45,14 +67,8 @@ impl DuckDbStore {
 
         let conn = Connection::open_in_memory().map_err(setup)?;
         apply_settings(&conn, config).map_err(setup)?;
-        for extension in ["aws", "httpfs", "iceberg"] {
-            if config.auto_install {
-                conn.execute_batch(&format!("install {extension}"))
-                    .map_err(setup)?;
-            }
-            conn.execute_batch(&format!("load {extension}"))
-                .map_err(setup)?;
-        }
+        load_extensions(&conn, config).map_err(setup)?;
+        
         // Credentials from the chain expire, so DuckDB fetches them again when they do.
         conn.execute_batch(&format!(
             "create secret (type s3, provider credential_chain, region {}, refresh auto)",
@@ -198,6 +214,17 @@ fn query_error(
         buckets,
         source: Box::new(error),
     }
+}
+
+/// Loads the extensions from the extension directory installing them first.
+fn load_extensions(conn: &Connection, config: &DuckDbConfig) -> duckdb::Result<()> {
+    for extension in EXTENSIONS {
+        if config.auto_install {
+            conn.execute_batch(&format!("install {extension}"))?;
+        }
+        conn.execute_batch(&format!("load {extension}"))?;
+    }
+    Ok(())
 }
 
 fn apply_settings(conn: &Connection, config: &DuckDbConfig) -> duckdb::Result<()> {
@@ -455,6 +482,27 @@ pub(crate) mod tests {
         let result = DuckDbStore::connect(&config, vec![bucket("a", "123456789012")]);
 
         assert!(matches!(result, Err(Error::Setup(_))));
+    }
+
+    #[test]
+    #[ignore = "downloads DuckDB extensions"]
+    fn installed_extensions() {
+        let directory = std::env::temp_dir().join(format!(
+            "filemanager-test-extensions-{}",
+            std::process::id()
+        ));
+        let config = DuckDbConfig {
+            extension_directory: directory.clone(),
+            ..config()
+        };
+
+        DuckDbStore::install_extensions(&directory).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        apply_settings(&conn, &config).unwrap();
+        let loaded = load_extensions(&conn, &config);
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert!(loaded.is_ok(), "{loaded:?}");
     }
 
     #[test]

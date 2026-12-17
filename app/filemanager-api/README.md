@@ -18,8 +18,8 @@ cargo run --release -p filemanager-api -- --auto-install
 ```
 
 - `--release` compiles DuckDB with optimisations. A debug build of DuckDB is much slower.
-- `--auto-install` lets DuckDB download its `aws`, `httpfs` and `iceberg` extensions into
-  `~/.duckdb/extensions` the first time. Deployments package them instead.
+- `--auto-install` lets DuckDB download its `aws`, `httpfs`, `parquet`, `avro` and `iceberg`
+  extensions into `~/.duckdb/extensions` the first time. Deployments package them instead.
 - `archiveTiers` is optional. Set it for buckets that use Intelligent-Tiering's archive tiers, so
   `isArchived` is `null` for their Intelligent-Tiering objects.
 
@@ -46,6 +46,30 @@ environment variables, except that:
 - `FILEMANAGER_MEMORY_LIMIT` defaults to 75% of the function's memory.
 - `FILEMANAGER_AUTO_INSTALL` isn't allowed, so the extensions must be packaged with the function, in
   `FILEMANAGER_EXTENSION_DIRECTORY`.
+
+### The container image
+
+`Dockerfile` builds a Lambda container image with the extensions packaged. From `app/`:
+
+```sh
+docker build -f filemanager-api/Dockerfile -t filemanager-api .
+```
+
+It builds for the machine's own platform. Lambda runs the image on arm64, which CodeBuild builds
+natively. Building for arm64 on an x86 machine compiles DuckDB under emulation, which is very slow.
+
+The base image includes Lambda's runtime interface emulator, so the image runs locally too. Export
+credentials for an `orcabus-file-manager-v2-*` role as environment variables, for example with
+`aws configure export-credentials --format env`, then:
+
+```sh
+docker run --rm -p 9000:8080 -e FILEMANAGER_BUCKETS -e AWS_REGION=ap-southeast-2 \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN filemanager-api
+curl http://localhost:9000/2015-03-31/functions/function/invocations -d @filemanager-api/events/page.json
+```
+
+`events/page.json` is an API Gateway HTTP API event for the first 5 results. The answer has the
+status code, the headers and the page, as a JSON string in `body`.
 
 ## Checking the tables
 

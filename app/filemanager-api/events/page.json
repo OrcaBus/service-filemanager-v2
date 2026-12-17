@@ -1,0 +1,32 @@
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/api/v1/s3",
+  "rawQueryString": "limit=5",
+  "headers": {
+    "accept": "application/json",
+    "host": "localhost"
+  },
+  "queryStringParameters": {
+    "limit": "5"
+  },
+  "requestContext": {
+    "accountId": "123456789012",
+    "apiId": "local",
+    "domainName": "localhost",
+    "domainPrefix": "localhost",
+    "http": {
+      "method": "GET",
+      "path": "/api/v1/s3",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "127.0.0.1",
+      "userAgent": "curl"
+    },
+    "requestId": "local",
+    "routeKey": "$default",
+    "stage": "$default",
+    "time": "17/Dec/2026:00:00:00 +0000",
+    "timeEpoch": 1797465600000
+  },
+  "isBase64Encoded": false
+}
