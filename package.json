@@ -4,7 +4,7 @@
   "description": "Infrastructure for the v2 filemanager core",
   "main": "index.js",
   "scripts": {
-    "test": "tsc && pnpm cdk-stateless synth --quiet",
+    "test": "tsc && jest && pnpm cdk-stateless synth --quiet",
     "cdk": "cdk",
     "cdk-stateless": "cdk -c deployMode=stateless",
     "prepare": "pre-commit install",

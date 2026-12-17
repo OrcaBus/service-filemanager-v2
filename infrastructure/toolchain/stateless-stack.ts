@@ -21,7 +21,8 @@ export class StatelessStack extends cdk.Stack {
     };
 
     const pipeline = new DeploymentStackPipeline(this, 'DeploymentPipeline', {
-      githubBranch: 'main',
+      // Temporarily deploys `init` to BETA before it's merged. Change back to `main` when merging.
+      githubBranch: 'init',
       githubRepo: 'service-filemanager-v2',
       stack: FileManagerV2Stack,
       stackName: 'FileManagerV2Stack',
