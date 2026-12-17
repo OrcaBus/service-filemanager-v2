@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, de};
 
-use crate::{Cursor, Error, StorageClass};
+use crate::{Cursor, Error, KeyFilter, StorageClass};
 
 /// The parameters of `GET /api/v1/s3`.
 ///
@@ -14,8 +14,9 @@ pub struct Params {
     /// The buckets to search. Empty means every bucket.
     #[serde(default, rename = "bucket")]
     pub buckets: Vec<String>,
-    /// The keys to match, either exactly or a prefix or pattern.
-    pub key: Option<String>,
+    /// The keys to match, either exactly or a prefix or pattern. Empty means any key.
+    #[serde(default, deserialize_with = "key_filter")]
+    pub key: Option<KeyFilter>,
     /// The storage classes to match. Empty means any storage class.
     #[serde(default, rename = "storageClass")]
     pub storage_classes: Vec<StorageClass>,
@@ -75,6 +76,15 @@ impl Params {
         }
         Ok(())
     }
+}
+
+fn key_filter<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<KeyFilter>, D::Error> {
+    let glob = String::deserialize(deserializer)?;
+    if glob.is_empty() {
+        return Ok(None);
+    }
+
+    KeyFilter::parse(&glob).map(Some).map_err(de::Error::custom)
 }
 
 fn rfc_3339<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error> {
@@ -154,7 +164,7 @@ mod tests {
             Params::from_query(&query).unwrap(),
             Params {
                 buckets: vec!["bucket-a".into(), "bucket-b".into()],
-                key: Some("a/b c+d*".into()),
+                key: Some(KeyFilter::Prefix("a/b c+d".into())),
                 storage_classes: vec![StorageClass::Glacier, StorageClass::DeepArchive],
                 min_size: Some(1),
                 max_size: Some(2),
@@ -206,6 +216,16 @@ mod tests {
         ] {
             assert_invalid(query);
         }
+    }
+
+    #[test]
+    fn key_is_glob() {
+        assert_eq!(
+            Params::from_query("key=a%2F*.bam").unwrap().key,
+            Some(KeyFilter::parse("a/*.bam").unwrap())
+        );
+        assert_eq!(Params::from_query("key=").unwrap().key, None);
+        assert_invalid("key=a%5Cb");
     }
 
     #[test]

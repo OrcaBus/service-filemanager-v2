@@ -244,10 +244,7 @@ mod tests {
 
             assert_eq!(class.is_archived(false), expected, "{name}");
             if class != StorageClass::IntelligentTiering {
-                assert_eq!(
-                    class.is_archived(true),
-                    expected
-                );
+                assert_eq!(class.is_archived(true), expected);
             }
         }
         assert_eq!(StorageClass::IntelligentTiering.is_archived(true), None);
