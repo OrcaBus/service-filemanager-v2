@@ -68,7 +68,7 @@ impl DuckDbStore {
         let conn = Connection::open_in_memory().map_err(setup)?;
         apply_settings(&conn, config).map_err(setup)?;
         load_extensions(&conn, config).map_err(setup)?;
-        
+
         // Credentials from the chain expire, so DuckDB fetches them again when they do.
         conn.execute_batch(&format!(
             "create secret (type s3, provider credential_chain, region {}, refresh auto)",
