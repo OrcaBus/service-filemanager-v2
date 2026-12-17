@@ -1,0 +1,496 @@
+//! The no-cache storage backend, using DuckDB to read the S3 Metadata inventory tables.
+
+mod statement;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use duckdb::Connection;
+
+use self::statement::{Statement, Table, page_statement, read_record};
+use super::into_page;
+use crate::{Bucket, Error, Page, Params, Record, Store};
+
+/// The configuration for the DuckDB storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuckDbConfig {
+    /// The region of the buckets and their tables.
+    pub region: String,
+    /// The max memory DuckDB uses, for example `8GB`.
+    pub memory_limit: String,
+    pub threads: u32,
+    /// Where DuckDB sends data that doesn't fit in memory.
+    pub temp_directory: PathBuf,
+    /// Where the `aws`, `httpfs` and `iceberg` extensions are.
+    pub extension_directory: PathBuf,
+    /// Whether DuckDB may download extensions that are missing. Only for running locally.
+    pub auto_install: bool,
+}
+
+/// Reads pages from the S3 Metadata inventory tables with DuckDB.
+#[derive(Clone)]
+pub struct DuckDbStore {
+    conn: Arc<Mutex<Connection>>,
+    tables: Arc<Vec<Table>>,
+    archive_tiers: Arc<HashSet<String>>,
+}
+
+impl DuckDbStore {
+    /// Sets up DuckDB, loads extensions and attaches each owner account's `aws-s3` table.
+    pub fn connect(config: &DuckDbConfig, buckets: Vec<Bucket>) -> Result<Self, Error> {
+        check_config(&config.region, &buckets)?;
+        let setup =
+            |error: duckdb::Error| Error::Setup(format!("setting up DuckDB failed: {error}"));
+
+        let conn = Connection::open_in_memory().map_err(setup)?;
+        apply_settings(&conn, config).map_err(setup)?;
+        for extension in ["aws", "httpfs", "iceberg"] {
+            if config.auto_install {
+                conn.execute_batch(&format!("install {extension}"))
+                    .map_err(setup)?;
+            }
+            conn.execute_batch(&format!("load {extension}"))
+                .map_err(setup)?;
+        }
+        conn.execute_batch(&format!(
+            "create secret (type s3, provider credential_chain, region {})",
+            literal(&config.region)
+        ))
+        .map_err(setup)?;
+
+        let mut accounts: Vec<&str> = buckets
+            .iter()
+            .map(|bucket| bucket.account.as_str())
+            .collect();
+        accounts.sort();
+        accounts.dedup();
+
+        for account in accounts {
+            conn.execute_batch(&format!(
+                "attach {} as {} (type iceberg, endpoint_type s3_tables)",
+                literal(&table_bucket_arn(&config.region, account)),
+                identifier(&catalog(account))
+            ))
+            .map_err(setup)?;
+        }
+
+        let tables = buckets
+            .into_iter()
+            .map(|bucket| {
+                let table = inventory_table(&bucket);
+                (bucket, table)
+            })
+            .collect();
+
+        Ok(Self::with_tables(conn, tables))
+    }
+
+    /// A store over a connection that can read tables.
+    pub(crate) fn with_tables(conn: Connection, tables: Vec<(Bucket, String)>) -> Self {
+        let archive_tiers = tables
+            .iter()
+            .filter(|(bucket, _)| bucket.archive_tiers)
+            .map(|(bucket, _)| bucket.name.clone())
+            .collect();
+
+        let mut tables: Vec<Table> = tables
+            .into_iter()
+            .map(|(bucket, sql)| Table {
+                bucket: bucket.name,
+                sql,
+            })
+            .collect();
+        tables.sort_by(|a, b| a.bucket.cmp(&b.bucket));
+
+        Self {
+            conn: Arc::new(Mutex::new(conn)),
+            tables: Arc::new(tables),
+            archive_tiers: Arc::new(archive_tiers),
+        }
+    }
+
+    /// Get the tables of the requested buckets.
+    fn tables(&self, requested: &[String]) -> Result<Vec<Table>, Error> {
+        if requested.is_empty() {
+            return Ok(self.tables.to_vec());
+        }
+
+        if let Some(unknown) = requested
+            .iter()
+            .find(|name| !self.tables.iter().any(|table| &table.bucket == *name))
+        {
+            return Err(Error::InvalidParams(format!(
+                "bucket: unknown bucket {unknown}"
+            )));
+        }
+
+        Ok(self
+            .tables
+            .iter()
+            .filter(|table| requested.contains(&table.bucket))
+            .cloned()
+            .collect())
+    }
+}
+
+impl Store for DuckDbStore {
+    async fn page(&self, params: Params) -> Result<Page, Error> {
+        let tables = self.tables(&params.buckets)?;
+        let conn = Arc::clone(&self.conn);
+        let archive_tiers = Arc::clone(&self.archive_tiers);
+
+        tokio::task::spawn_blocking(move || {
+            // Create a dedicated connection which shared attached tables and caches.
+            let conn = conn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .try_clone()
+                .map_err(|error| query_error(Vec::new(), error))?;
+            let Some(statement) = page_statement(&tables, &params) else {
+                return Ok(into_page(Vec::new(), params.limit));
+            };
+
+            let records = read(&conn, &statement, &archive_tiers)
+                .map_err(|error| query_error(failing(&conn, &tables), error))?;
+
+            Ok(into_page(records, params.limit))
+        })
+        .await
+        .map_err(|error| query_error(Vec::new(), error))?
+    }
+}
+
+fn read(
+    conn: &Connection,
+    statement: &Statement,
+    archive_tiers: &HashSet<String>,
+) -> duckdb::Result<Vec<Record>> {
+    let mut prepared = conn.prepare(&statement.sql)?;
+    prepared
+        .query_map(duckdb::params_from_iter(&statement.values), |row| {
+            read_record(row, |bucket| archive_tiers.contains(bucket))
+        })?
+        .collect()
+}
+
+/// Get the buckets where the tables can't be read.
+fn failing(conn: &Connection, tables: &[Table]) -> Vec<String> {
+    let readable = |table: &Table| -> duckdb::Result<()> {
+        let mut statement = conn.prepare(&format!("select 1 from {} limit 1", table.sql))?;
+        statement.query([])?.next()?;
+        Ok(())
+    };
+
+    tables
+        .iter()
+        .filter(|table| readable(table).is_err())
+        .map(|table| table.bucket.clone())
+        .collect()
+}
+
+fn query_error(
+    buckets: Vec<String>,
+    error: impl std::error::Error + Send + Sync + 'static,
+) -> Error {
+    Error::Query {
+        buckets,
+        source: Box::new(error),
+    }
+}
+
+fn apply_settings(conn: &Connection, config: &DuckDbConfig) -> duckdb::Result<()> {
+    conn.execute_batch(&format!(
+        "set memory_limit = {}; set threads = {}; set temp_directory = {}; \
+         set extension_directory = {}; set autoinstall_known_extensions = {}; \
+         set autoload_known_extensions = {};",
+        literal(&config.memory_limit),
+        config.threads,
+        literal(&config.temp_directory.to_string_lossy()),
+        literal(&config.extension_directory.to_string_lossy()),
+        config.auto_install,
+        config.auto_install,
+    ))
+}
+
+/// The ARN of an account `aws-s3` table bucket.
+fn table_bucket_arn(region: &str, account: &str) -> String {
+    format!("arn:aws:s3tables:{region}:{account}:bucket/aws-s3")
+}
+
+/// The name an account `aws-s3` table bucket.
+fn catalog(account: &str) -> String {
+    format!("account_{account}")
+}
+
+/// The SQL that names the bucket's inventory table. S3 Metadata's namespace for a bucket is `b_` and
+/// its name, with `.` replaced by `_`.
+fn inventory_table(bucket: &Bucket) -> String {
+    let namespace = format!("b_{}", bucket.name.replace('.', "_"));
+
+    format!(
+        "{}.{}.{}",
+        identifier(&catalog(&bucket.account)),
+        identifier(&namespace),
+        identifier("inventory")
+    )
+}
+
+/// Check the config so that valid values are passed in.
+fn check_config(region: &str, buckets: &[Bucket]) -> Result<(), Error> {
+    let is_region = !region.is_empty()
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !is_region {
+        return Err(Error::Setup(format!("invalid region: {region:?}")));
+    }
+
+    for bucket in buckets {
+        let is_account =
+            bucket.account.len() == 12 && bucket.account.bytes().all(|byte| byte.is_ascii_digit());
+        if !is_account {
+            return Err(Error::Setup(format!(
+                "invalid account for {}: {:?}",
+                bucket.name, bucket.account
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// A SQL string literal.
+fn literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::statement::tests::{Inventory, version};
+    use super::*;
+    use crate::{Params, Store};
+
+    fn store(db: Inventory, archive_tiers: &[&str]) -> DuckDbStore {
+        let tables = db
+            .tables
+            .into_iter()
+            .map(|table| {
+                let bucket = Bucket {
+                    name: table.bucket.clone(),
+                    account: "123456789012".into(),
+                    archive_tiers: archive_tiers.contains(&table.bucket.as_str()),
+                };
+                (bucket, table.sql)
+            })
+            .collect();
+        DuckDbStore::with_tables(db.conn, tables)
+    }
+
+    fn two_buckets() -> DuckDbStore {
+        store(
+            Inventory::oldest_first([version("bucket-a", "a.bam"), version("bucket-b", "b.bam")]),
+            &[],
+        )
+    }
+
+    fn params(query: &str) -> Params {
+        Params::from_query(query).unwrap()
+    }
+
+    fn keys(page: &Page) -> Vec<(&str, &str)> {
+        page.results
+            .iter()
+            .map(|record| (record.bucket.as_str(), record.key.as_str()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_bucket_by_default() {
+        let page = two_buckets().page(Params::default()).await.unwrap();
+
+        assert_eq!(keys(&page), [("bucket-a", "a.bam"), ("bucket-b", "b.bam")]);
+    }
+
+    #[tokio::test]
+    async fn requested_buckets_only() {
+        let page = two_buckets().page(params("bucket=bucket-b")).await.unwrap();
+
+        assert_eq!(keys(&page), [("bucket-b", "b.bam")]);
+    }
+
+    #[tokio::test]
+    async fn unknown_bucket_is_invalid() {
+        let result = two_buckets().page(params("bucket=bucket-c")).await;
+
+        assert!(matches!(result, Err(Error::InvalidParams(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn archive_tiers_make_intelligent_tiering_unknown() {
+        let store = store(
+            Inventory::oldest_first([
+                version("bucket-a", "a.bam").class(crate::StorageClass::IntelligentTiering),
+                version("bucket-b", "b.bam").class(crate::StorageClass::IntelligentTiering),
+            ]),
+            &["bucket-a"],
+        );
+        let page = store.page(Params::default()).await.unwrap();
+        let archived: Vec<_> = page
+            .results
+            .iter()
+            .map(|record| record.is_archived)
+            .collect();
+
+        assert_eq!(archived, [None, Some(false)]);
+    }
+
+    #[tokio::test]
+    async fn pages_carry_next_cursor() {
+        let store = store(
+            Inventory::oldest_first([
+                version("bucket-a", "a.bam"),
+                version("bucket-a", "b.bam"),
+                version("bucket-b", "c.bam"),
+            ]),
+            &[],
+        );
+
+        let first = store.page(params("limit=2")).await.unwrap();
+        let cursor = first.next_cursor.clone().unwrap();
+        let second = store
+            .page(params(&format!("limit=2&cursor={}", cursor.encode())))
+            .await
+            .unwrap();
+
+        assert_eq!(keys(&first), [("bucket-a", "a.bam"), ("bucket-a", "b.bam")]);
+        assert_eq!(keys(&second), [("bucket-b", "c.bam")]);
+        assert_eq!(second.next_cursor, None);
+    }
+
+    #[tokio::test]
+    async fn failing_bucket() {
+        let db = Inventory::oldest_first([version("bucket-a", "a.bam")]);
+        let mut tables = vec![(
+            Bucket {
+                name: "bucket-a".into(),
+                account: "123456789012".into(),
+                archive_tiers: false,
+            },
+            db.tables[0].sql.clone(),
+        )];
+        tables.push((
+            Bucket {
+                name: "bucket-b".into(),
+                account: "123456789012".into(),
+                archive_tiers: false,
+            },
+            "missing".into(),
+        ));
+        let store = DuckDbStore::with_tables(db.conn, tables);
+
+        let result = store.page(Params::default()).await;
+
+        assert!(
+            matches!(&result, Err(Error::Query { buckets, .. }) if buckets == &["bucket-b"]),
+            "{result:?}"
+        );
+    }
+
+    fn bucket(name: &str, account: &str) -> Bucket {
+        Bucket {
+            name: name.into(),
+            account: account.into(),
+            archive_tiers: false,
+        }
+    }
+
+    fn config() -> DuckDbConfig {
+        DuckDbConfig {
+            region: "ap-southeast-2".into(),
+            memory_limit: "1GiB".into(),
+            threads: 3,
+            temp_directory: "/tmp/filemanager/duckdb-temp".into(),
+            extension_directory: "/tmp/filemanager/duckdb-extensions".into(),
+            auto_install: false,
+        }
+    }
+
+    #[test]
+    fn settings_applied() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_settings(&conn, &config()).unwrap();
+        let setting = |name: &str| -> String {
+            conn.query_row(
+                &format!("select current_setting('{name}')::varchar"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        assert_eq!(setting("threads"), "3");
+        assert_eq!(setting("memory_limit"), "1.0 GiB");
+        assert_eq!(setting("temp_directory"), "/tmp/filemanager/duckdb-temp");
+        assert_eq!(
+            setting("extension_directory"),
+            "/tmp/filemanager/duckdb-extensions"
+        );
+        assert_eq!(setting("autoinstall_known_extensions"), "false");
+        assert_eq!(setting("autoload_known_extensions"), "false");
+    }
+
+    #[test]
+    fn connect_without_packaged_extensions() {
+        let empty = std::env::temp_dir().join("filemanager-test-no-extensions");
+        let config = DuckDbConfig {
+            extension_directory: empty,
+            ..config()
+        };
+        let result = DuckDbStore::connect(&config, vec![bucket("a", "123456789012")]);
+
+        assert!(matches!(result, Err(Error::Setup(_))));
+    }
+
+    #[test]
+    fn table_references_naming() {
+        assert_eq!(
+            table_bucket_arn("ap-southeast-2", "123456789012"),
+            "arn:aws:s3tables:ap-southeast-2:123456789012:bucket/aws-s3"
+        );
+        assert_eq!(
+            inventory_table(&bucket("my.bucket-1", "123456789012")),
+            r#""account_123456789012"."b_my_bucket-1"."inventory""#
+        );
+    }
+
+    #[test]
+    fn invalid_accounts_and_regions_rejected() {
+        assert!(check_config("ap-southeast-2", &[bucket("a", "123456789012")]).is_ok());
+        for account in [
+            "12345678901",
+            "1234567890123",
+            "12345678901a",
+            "123456789012'",
+        ] {
+            let result = check_config("ap-southeast-2", &[bucket("a", account)]);
+
+            assert!(
+                matches!(result, Err(Error::Setup(_))),
+                "{account}: {result:?}"
+            );
+        }
+        for region in ["", "AP-SOUTHEAST-2", "ap-southeast-2'"] {
+            let result = check_config(region, &[bucket("a", "123456789012")]);
+
+            assert!(
+                matches!(result, Err(Error::Setup(_))),
+                "{region}: {result:?}"
+            );
+        }
+    }
+}

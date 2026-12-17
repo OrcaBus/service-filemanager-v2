@@ -4,22 +4,18 @@
 //! keys, keeps the latest row per key, drops delete markers, applies the attribute filters, then
 //! orders by key with the page's limit.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the store that runs pages isn't written yet")
-)]
-
 use chrono::{DateTime, Utc};
 use duckdb::Row;
 use duckdb::types::{TimeUnit, Value};
 
-use crate::{Cursor, KeyFilter, Limit, Page, Params, Record, StorageClass};
+use crate::{KeyFilter, Params, Record, StorageClass};
 
 /// The columns in a page.
 const COLUMNS: &str =
     "bucket, key, version_id, size, last_modified_date, e_tag, storage_class, checksum_algorithm";
 
 /// A bucket and the SQL that names its inventory table.
+#[derive(Debug, Clone)]
 pub(crate) struct Table {
     pub(crate) bucket: String,
     pub(crate) sql: String,
@@ -92,26 +88,6 @@ pub(crate) fn page_statement(tables: &[Table], params: &Params) -> Option<Statem
     statement.bind(limit);
 
     Some(statement)
-}
-
-/// The page from a statement. The statement fetches an additional row after the limit to
-/// determine if there is a next page.
-pub(crate) fn into_page(mut records: Vec<Record>, limit: Limit) -> Page {
-    let limit = limit.get() as usize;
-    let next_cursor = if records.len() > limit {
-        records.truncate(limit);
-        records.last().map(|last| Cursor {
-            bucket: last.bucket.clone(),
-            key: last.key.clone(),
-        })
-    } else {
-        None
-    };
-
-    Page {
-        results: records,
-        next_cursor,
-    }
 }
 
 fn key_filter(statement: &mut Statement, key: Option<&KeyFilter>) {
@@ -202,36 +178,14 @@ pub(crate) fn read_record(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use duckdb::{Connection, params};
 
     use super::*;
+    use crate::store::into_page;
     use crate::{Cursor, KeyFilter, Limit, Params, Record, StorageClass};
 
-    fn synthetic() -> (Connection, Vec<Table>) {
-        synthetic_with(1000)
-    }
-
-    fn synthetic_with(keys: u64) -> (Connection, Vec<Table>) {
-        let conn = Connection::open_in_memory().unwrap();
-        let tables = vec![
-            Table {
-                bucket: "bucket-a".into(),
-                sql: "inventory_a".into(),
-            },
-            Table {
-                bucket: "bucket-b".into(),
-                sql: "inventory_b".into(),
-            },
-        ];
-        for table in &tables {
-            create_inventory(&conn, &table.sql);
-            fill_synthetic(&conn, table, keys);
-        }
-        (conn, tables)
-    }
-
-    fn create_inventory(conn: &Connection, table: &str) {
+    pub(crate) fn create_inventory(conn: &Connection, table: &str) {
         conn.execute_batch(&format!(
             "create table {table} (bucket varchar, key varchar, sequence_number varchar, \
              version_id varchar, is_delete_marker boolean, size bigint, \
@@ -241,42 +195,7 @@ mod tests {
         .unwrap();
     }
 
-    fn fill_synthetic(conn: &Connection, table: &Table, keys: u64) {
-        let mut appender = conn.appender(&table.sql).unwrap();
-        for i in 0..keys * 3 {
-            let k = i / 3;
-            appender
-                .append_row(params![
-                    table.bucket,
-                    key(k),
-                    format!("{i:020}"),
-                    format!("v{}", i % 3),
-                    i % 3 == 2 && k % 10 == 0,
-                    (k * 10 + i % 3) as i64,
-                    modified(i),
-                    format!("etag-{i}"),
-                    storage_class(k),
-                    "CRC64NVME",
-                ])
-                .unwrap();
-        }
-    }
-
-    fn modified(i: u64) -> Value {
-        const START: i64 = 1_767_225_600;
-        Value::Timestamp(TimeUnit::Microsecond, (START + i as i64) * 1_000_000)
-    }
-
-    fn storage_class(k: u64) -> &'static str {
-        match k % 20 {
-            0 => "GLACIER",
-            1 => "DEEP_ARCHIVE",
-            2 => "INTELLIGENT_TIERING",
-            _ => "STANDARD",
-        }
-    }
-
-    fn query(conn: &Connection, tables: &[Table], params: &Params) -> Vec<Record> {
+    pub(crate) fn query(conn: &Connection, tables: &[Table], params: &Params) -> Vec<Record> {
         let Some(statement) = page_statement(tables, params) else {
             return vec![];
         };
@@ -290,49 +209,8 @@ mod tests {
             .unwrap()
     }
 
-    fn params(query: &str) -> Params {
-        Params::from_query(query).unwrap()
-    }
-
-    fn keys(records: &[Record]) -> Vec<(&str, &str)> {
-        records
-            .iter()
-            .map(|record| (record.bucket.as_str(), record.key.as_str()))
-            .collect()
-    }
-
-    fn key(k: u64) -> String {
-        format!(
-            "pipeline/development/analysis/wf{:02}/run{:06}/file{k:08}.bam",
-            k % 7,
-            k / 100
-        )
-    }
-
-    fn in_both(ks: &[u64]) -> Vec<(String, String)> {
-        let mut keys: Vec<_> = ["bucket-a", "bucket-b"]
-            .iter()
-            .flat_map(|bucket| ks.iter().map(|k| (bucket.to_string(), key(*k))))
-            .collect();
-        keys.sort();
-        keys
-    }
-
-    fn owned(keys: Vec<(&str, &str)>) -> Vec<(String, String)> {
-        keys.into_iter()
-            .map(|(bucket, key)| (bucket.to_string(), key.to_string()))
-            .collect()
-    }
-
-    fn with_key(glob: &str) -> Params {
-        Params {
-            key: Some(KeyFilter::parse(glob).unwrap()),
-            ..Params::default()
-        }
-    }
-
     #[derive(Clone)]
-    struct Version {
+    pub(crate) struct Version {
         bucket: &'static str,
         key: &'static str,
         id: &'static str,
@@ -343,7 +221,7 @@ mod tests {
         delete_marker: bool,
     }
 
-    fn version(bucket: &'static str, key: &'static str) -> Version {
+    pub(crate) fn version(bucket: &'static str, key: &'static str) -> Version {
         Version {
             bucket,
             key,
@@ -357,27 +235,27 @@ mod tests {
     }
 
     impl Version {
-        fn id(self, id: &'static str) -> Self {
+        pub(crate) fn id(self, id: &'static str) -> Self {
             Self { id, ..self }
         }
 
-        fn size(self, size: i64) -> Self {
+        pub(crate) fn size(self, size: i64) -> Self {
             Self { size, ..self }
         }
 
-        fn modified(self, modified: &'static str) -> Self {
+        pub(crate) fn modified(self, modified: &'static str) -> Self {
             Self { modified, ..self }
         }
 
-        fn e_tag(self, e_tag: &'static str) -> Self {
+        pub(crate) fn e_tag(self, e_tag: &'static str) -> Self {
             Self { e_tag, ..self }
         }
 
-        fn class(self, class: StorageClass) -> Self {
+        pub(crate) fn class(self, class: StorageClass) -> Self {
             Self { class, ..self }
         }
 
-        fn delete_marker(self) -> Self {
+        pub(crate) fn delete_marker(self) -> Self {
             Self {
                 delete_marker: true,
                 ..self
@@ -385,13 +263,13 @@ mod tests {
         }
     }
 
-    struct Inventory {
-        conn: Connection,
-        tables: Vec<Table>,
+    pub(crate) struct Inventory {
+        pub(crate) conn: Connection,
+        pub(crate) tables: Vec<Table>,
     }
 
     impl Inventory {
-        fn oldest_first(versions: impl IntoIterator<Item = Version>) -> Self {
+        pub(crate) fn oldest_first(versions: impl IntoIterator<Item = Version>) -> Self {
             let versions: Vec<Version> = versions.into_iter().collect();
             let mut buckets: Vec<&str> = versions.iter().map(|version| version.bucket).collect();
             buckets.sort();
@@ -435,8 +313,107 @@ mod tests {
             Self { conn, tables }
         }
 
-        fn page(&self, params: &Params) -> Vec<Record> {
+        pub(crate) fn page(&self, params: &Params) -> Vec<Record> {
             query(&self.conn, &self.tables, params)
+        }
+    }
+
+    fn synthetic() -> (Connection, Vec<Table>) {
+        synthetic_with(1000)
+    }
+
+    fn synthetic_with(keys: u64) -> (Connection, Vec<Table>) {
+        let conn = Connection::open_in_memory().unwrap();
+        let tables = vec![
+            Table {
+                bucket: "bucket-a".into(),
+                sql: "inventory_a".into(),
+            },
+            Table {
+                bucket: "bucket-b".into(),
+                sql: "inventory_b".into(),
+            },
+        ];
+        for table in &tables {
+            create_inventory(&conn, &table.sql);
+            fill_synthetic(&conn, table, keys);
+        }
+        (conn, tables)
+    }
+
+    fn fill_synthetic(conn: &Connection, table: &Table, keys: u64) {
+        let mut appender = conn.appender(&table.sql).unwrap();
+        for i in 0..keys * 3 {
+            let k = i / 3;
+            appender
+                .append_row(params![
+                    table.bucket,
+                    key(k),
+                    format!("{i:020}"),
+                    format!("v{}", i % 3),
+                    i % 3 == 2 && k % 10 == 0,
+                    (k * 10 + i % 3) as i64,
+                    modified(i),
+                    format!("etag-{i}"),
+                    storage_class(k),
+                    "CRC64NVME",
+                ])
+                .unwrap();
+        }
+    }
+
+    fn modified(i: u64) -> Value {
+        const START: i64 = 1_767_225_600;
+        Value::Timestamp(TimeUnit::Microsecond, (START + i as i64) * 1_000_000)
+    }
+
+    fn storage_class(k: u64) -> &'static str {
+        match k % 20 {
+            0 => "GLACIER",
+            1 => "DEEP_ARCHIVE",
+            2 => "INTELLIGENT_TIERING",
+            _ => "STANDARD",
+        }
+    }
+
+    fn params(query: &str) -> Params {
+        Params::from_query(query).unwrap()
+    }
+
+    fn keys(records: &[Record]) -> Vec<(&str, &str)> {
+        records
+            .iter()
+            .map(|record| (record.bucket.as_str(), record.key.as_str()))
+            .collect()
+    }
+
+    fn key(k: u64) -> String {
+        format!(
+            "pipeline/development/analysis/wf{:02}/run{:06}/file{k:08}.bam",
+            k % 7,
+            k / 100
+        )
+    }
+
+    fn in_both(ks: &[u64]) -> Vec<(String, String)> {
+        let mut keys: Vec<_> = ["bucket-a", "bucket-b"]
+            .iter()
+            .flat_map(|bucket| ks.iter().map(|k| (bucket.to_string(), key(*k))))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn owned(keys: Vec<(&str, &str)>) -> Vec<(String, String)> {
+        keys.into_iter()
+            .map(|(bucket, key)| (bucket.to_string(), key.to_string()))
+            .collect()
+    }
+
+    fn with_key(glob: &str) -> Params {
+        Params {
+            key: Some(KeyFilter::parse(glob).unwrap()),
+            ..Params::default()
         }
     }
 
@@ -705,49 +682,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    fn record(bucket: &str, key: &str) -> Record {
-        Record {
-            bucket: bucket.into(),
-            key: key.into(),
-            version_id: None,
-            size: 0,
-            last_modified: "2026-01-01T00:00:00Z".parse().unwrap(),
-            e_tag: "e".into(),
-            storage_class: StorageClass::Standard,
-            is_archived: Some(false),
-            checksum_algorithm: None,
-        }
-    }
-
-    #[test]
-    fn extra_row_means_next_page() {
-        let rows = vec![record("a", "1"), record("a", "2"), record("b", "1")];
-        let page = into_page(rows, Limit::try_from(2).unwrap());
-
-        assert_eq!(page.results, vec![record("a", "1"), record("a", "2")]);
-        assert_eq!(
-            page.next_cursor,
-            Some(Cursor {
-                bucket: "a".into(),
-                key: "2".into()
-            })
-        );
-    }
-
-    #[test]
-    fn no_extra_row_is_last_page() {
-        let rows = vec![record("a", "1"), record("a", "2")];
-
-        assert_eq!(
-            into_page(rows.clone(), Limit::try_from(2).unwrap()).next_cursor,
-            None
-        );
-        assert_eq!(
-            into_page(vec![], Limit::try_from(2).unwrap()).next_cursor,
-            None
-        );
     }
 
     #[test]

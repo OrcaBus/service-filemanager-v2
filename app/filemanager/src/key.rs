@@ -25,7 +25,7 @@ impl KeyFilter {
         let wildcard =
             Wildcard::new(&glob).map_err(|error| Error::InvalidParams(error.to_string()))?;
         let mut tokens: Vec<_> = wildcard.parsed().collect();
-        
+
         // `**` matches the same as `*`.
         tokens.dedup_by(|a, b| {
             *a == WildcardToken::MetasymbolAny && *b == WildcardToken::MetasymbolAny
