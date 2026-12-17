@@ -1,6 +1,6 @@
 # filemanager-api
 
-Runs the Query API. For now it runs as a local server. Running it as a Lambda function comes later.
+Runs the Query API as a local server, or as a Lambda function.
 
 ## Running locally
 
@@ -36,6 +36,16 @@ Send `+` as `%2B` and `\` as `%5C` in parameters. Swagger UI is at
 
 `--help` lists every option and its environment variable. `RUST_LOG` sets the log level, for example
 `RUST_LOG=debug`.
+
+## Running as a Lambda function
+
+When Lambda starts it, with `AWS_LAMBDA_RUNTIME_API` set, it answers API Gateway HTTP API events
+(payload version 2) instead of listening on an address. It takes the same `FILEMANAGER_*`
+environment variables, except that:
+
+- `FILEMANAGER_MEMORY_LIMIT` defaults to 75% of the function's memory.
+- `FILEMANAGER_AUTO_INSTALL` isn't allowed, so the extensions must be packaged with the function, in
+  `FILEMANAGER_EXTENSION_DIRECTORY`.
 
 ## Checking the tables
 

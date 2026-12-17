@@ -17,9 +17,9 @@ pub(crate) struct Args {
     /// The region of the buckets. Defaults to `AWS_REGION`, or `ap-southeast-2`.
     #[arg(long, env = "FILEMANAGER_REGION")]
     region: Option<String>,
-    /// The most memory DuckDB can use.
-    #[arg(long, env = "FILEMANAGER_MEMORY_LIMIT", default_value = "4GB")]
-    memory_limit: String,
+    /// The most memory DuckDB can use. Defaults to 4GB, or in Lambda, 75% of the function's memory.
+    #[arg(long, env = "FILEMANAGER_MEMORY_LIMIT")]
+    memory_limit: Option<String>,
     /// The DuckDB's threads. Defaults to the number of CPU cores.
     #[arg(long, env = "FILEMANAGER_THREADS")]
     threads: Option<u32>,
@@ -33,7 +33,7 @@ pub(crate) struct Args {
     /// Lets DuckDB download missing extensions. Only for running locally.
     #[arg(long, env = "FILEMANAGER_AUTO_INSTALL")]
     auto_install: bool,
-    /// The address to listen on.
+    /// The address to listen on, outside Lambda.
     #[arg(long, env = "FILEMANAGER_ADDRESS", default_value = "127.0.0.1:8000")]
     address: SocketAddr,
 }
@@ -56,6 +56,15 @@ pub(crate) struct Defaults {
     pub(crate) home: Option<PathBuf>,
     pub(crate) cores: u32,
     pub(crate) temp: PathBuf,
+    /// Set when running as a Lambda function.
+    pub(crate) lambda: Option<Lambda>,
+}
+
+/// The Lambda function this runs as.
+#[derive(Debug, Clone)]
+pub(crate) struct Lambda {
+    /// The function's memory in MiB.
+    pub(crate) memory: Option<u64>,
 }
 
 impl Defaults {
@@ -69,6 +78,11 @@ impl Defaults {
             home: std::env::var_os("HOME").map(PathBuf::from),
             cores,
             temp: std::env::temp_dir(),
+            lambda: std::env::var_os("AWS_LAMBDA_RUNTIME_API").map(|_| Lambda {
+                memory: std::env::var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE")
+                    .ok()
+                    .and_then(|memory| memory.parse().ok()),
+            }),
         }
     }
 }
@@ -77,11 +91,23 @@ impl Defaults {
 pub(crate) struct Config {
     pub(crate) buckets: Vec<Bucket>,
     pub(crate) duckdb: DuckDbConfig,
-    pub(crate) address: SocketAddr,
+    pub(crate) mode: Mode,
+}
+
+/// How the Query API is served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// A local server listening on an address.
+    Server(SocketAddr),
+    /// A Lambda function answering API Gateway events.
+    Lambda,
 }
 
 impl Args {
     pub(crate) fn into_config(self, defaults: Defaults) -> Result<Config, String> {
+        if defaults.lambda.is_some() && self.auto_install {
+            return Err("--auto-install is only for running locally, not in Lambda".to_string());
+        }
         let extension_directory = match (self.extension_directory, defaults.home) {
             (Some(directory), _) => directory,
             (None, Some(home)) => home.join(".duckdb").join("extensions"),
@@ -92,6 +118,17 @@ impl Args {
             }
         };
 
+        let memory_limit = self.memory_limit.unwrap_or_else(|| {
+            match defaults.lambda.as_ref().and_then(|lambda| lambda.memory) {
+                Some(memory) => format!("{}MiB", memory * 3 / 4),
+                None => "4GB".to_string(),
+            }
+        });
+        let mode = match defaults.lambda {
+            Some(_) => Mode::Lambda,
+            None => Mode::Server(self.address),
+        };
+
         Ok(Config {
             buckets: self.buckets.0,
             duckdb: DuckDbConfig {
@@ -99,7 +136,7 @@ impl Args {
                     .region
                     .or(defaults.aws_region)
                     .unwrap_or_else(|| "ap-southeast-2".to_string()),
-                memory_limit: self.memory_limit,
+                memory_limit,
                 threads: self.threads.unwrap_or(defaults.cores),
                 temp_directory: self
                     .temp_directory
@@ -107,7 +144,7 @@ impl Args {
                 extension_directory,
                 auto_install: self.auto_install,
             },
-            address: self.address,
+            mode,
         })
     }
 }
@@ -127,6 +164,7 @@ mod tests {
             home: Some("/home/me".into()),
             cores: 8,
             temp: "/tmp".into(),
+            lambda: None,
         }
     }
 
@@ -189,10 +227,7 @@ mod tests {
                 auto_install: false,
             }
         );
-        assert_eq!(
-            config.address,
-            "127.0.0.1:8000".parse::<SocketAddr>().unwrap()
-        );
+        assert_eq!(config.mode, Mode::Server("127.0.0.1:8000".parse().unwrap()));
     }
 
     #[test]
@@ -238,10 +273,47 @@ mod tests {
                 auto_install: true,
             }
         );
-        assert_eq!(
-            config.address,
-            "0.0.0.0:9000".parse::<SocketAddr>().unwrap()
-        );
+        assert_eq!(config.mode, Mode::Server("0.0.0.0:9000".parse().unwrap()));
+    }
+
+    fn lambda(memory: Option<u64>) -> Defaults {
+        Defaults {
+            lambda: Some(Lambda { memory }),
+            ..defaults()
+        }
+    }
+
+    #[test]
+    fn lambda_memory_limit() {
+        for (memory, memory_limit) in [
+            (Some(2048), "1536MiB"),
+            (Some(10240), "7680MiB"),
+            (None, "4GB"),
+        ] {
+            let config = parse_with(lambda(memory), &["--buckets", BUCKETS]).unwrap();
+
+            assert_eq!(config.duckdb.memory_limit, memory_limit, "{memory:?}");
+            assert_eq!(config.mode, Mode::Lambda);
+        }
+    }
+
+    #[test]
+    fn memory_limit_overrides_lambda() {
+        let config = parse_with(
+            lambda(Some(2048)),
+            &["--buckets", BUCKETS, "--memory-limit", "1GB"],
+        )
+        .unwrap();
+
+        assert_eq!(config.duckdb.memory_limit, "1GB");
+    }
+
+    #[test]
+    fn auto_install_rejected_in_lambda() {
+        let args = ["--buckets", BUCKETS, "--auto-install"];
+
+        assert!(parse_with(lambda(Some(2048)), &args).is_none());
+        assert!(parse(&args).is_some());
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Runs the Query API as a Lambda function, or as a local server outside Lambda.
 
 mod config;
+mod lambda;
 
+use std::error::Error;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
@@ -11,16 +13,19 @@ use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::config::{Args, Defaults};
+use crate::config::{Args, Defaults, Mode};
 
 fn main() -> ExitCode {
+    let defaults = Defaults::from_environment();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
+        // CloudWatch shows colour codes as text.
+        .with_ansi(defaults.lambda.is_none())
         .init();
 
-    let config = match Args::parse().into_config(Defaults::from_environment()) {
+    let config = match Args::parse().into_config(defaults) {
         Ok(config) => config,
         Err(message) => {
             error!("{message}");
@@ -40,8 +45,12 @@ fn main() -> ExitCode {
         }
     };
 
-    let result = tokio::runtime::Runtime::new()
-        .and_then(|runtime| runtime.block_on(serve(config.address, store)));
+    let result: Result<(), Box<dyn Error + Send + Sync>> = tokio::runtime::Runtime::new()
+        .map_err(Into::into)
+        .and_then(|runtime| match config.mode {
+            Mode::Server(address) => runtime.block_on(serve(address, store)).map_err(Into::into),
+            Mode::Lambda => runtime.block_on(lambda::run(store)),
+        });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
