@@ -46,6 +46,7 @@ gradually.
 | Document                                    | What it is                                                                                                      |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | [decisions/](docs/decisions/README.md)      | Architecture decision records.                                                                                  |
+| [api-guide.md](docs/api-guide.md)           | Examples of querying the deployed API.                                                                          |
 | [v1-usage-audit.md](docs/v1-usage-audit.md) | Where v1 is used today.                                                                                         |
 | [diagrams/](docs/diagrams)                  | [`filemanager-architecture.drawio.svg`](docs/diagrams/filemanager-architecture.drawio.svg) is the architecture. |
 
