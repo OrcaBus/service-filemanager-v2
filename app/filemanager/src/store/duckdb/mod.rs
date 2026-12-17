@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use duckdb::{Connection, InterruptHandle};
 
@@ -66,16 +67,20 @@ impl DuckDbStore {
         let setup =
             |error: duckdb::Error| Error::Setup(format!("setting up DuckDB failed: {error}"));
 
+        let start = Instant::now();
         let conn = Connection::open_in_memory().map_err(setup)?;
         apply_settings(&conn, config).map_err(setup)?;
         load_extensions(&conn, config).map_err(setup)?;
+        tracing::info!(elapsed_ms = elapsed_ms(start), "loaded the extensions");
 
         // Credentials from the chain expire, so DuckDB fetches them again when they do.
+        let start = Instant::now();
         conn.execute_batch(&format!(
             "create secret (type s3, provider credential_chain, region {}, refresh auto)",
             literal(&config.region)
         ))
         .map_err(setup)?;
+        tracing::info!(elapsed_ms = elapsed_ms(start), "created the secret");
 
         let mut accounts: Vec<&str> = buckets
             .iter()
@@ -85,12 +90,18 @@ impl DuckDbStore {
         accounts.dedup();
 
         for account in accounts {
+            let start = Instant::now();
             conn.execute_batch(&format!(
                 "attach {} as {} (type iceberg, endpoint_type s3_tables)",
                 literal(&table_bucket_arn(&config.region, account)),
                 identifier(&catalog(account))
             ))
             .map_err(setup)?;
+            tracing::info!(
+                account,
+                elapsed_ms = elapsed_ms(start),
+                "attached the table bucket"
+            );
         }
 
         let tables = buckets
@@ -225,6 +236,11 @@ fn query_error(
         buckets,
         source: Box::new(error),
     }
+}
+
+/// The milliseconds since `start`, for logging how long setting up takes.
+fn elapsed_ms(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Interrupts a page's query when the page is dropped before the query finishes.
